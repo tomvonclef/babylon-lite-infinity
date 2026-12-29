@@ -21,6 +21,6 @@ jobs:
             - run: corepack enable
             - run: pnpm install --frozen-lockfile
             - run: pnpm build
-            - run: pnpm test:unit tests/lite/unit/mesh-lod tests/lite/unit/handedness-guard.test.ts
-            - run: pnpm test:integration tests/lite/integration/mesh-lod
+            - run: pnpm test:unit tests/lite/unit/block-streaming tests/lite/unit/mesh-lod tests/lite/unit/handedness-guard.test.ts
+            - run: pnpm test:integration tests/lite/integration/block-streaming tests/lite/integration/mesh-lod
             - run: pnpm test:build tests/lite/build/mesh-lod-tree-shaking.test.ts tests/lite/build/public-api-types.test.ts tests/lite/build/lazy-import-cycles.test.ts

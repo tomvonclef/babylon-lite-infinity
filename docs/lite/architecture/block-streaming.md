@@ -1,6 +1,6 @@
 # Streaming a large world in Babylon-Lite-Infinity
 
-**Design proposal · no new runtime API is available yet**
+**Experimental API available from the package root**
 
 A camera should be able to travel indefinitely through a bounded working set. Doubling
 the length of a trip should not double the number of objects, requests, cache entries
@@ -9,14 +9,14 @@ number of views and the chosen quality still determine whether a given view fits
 
 Today [MeshLoD](mesh-lod.md) can add and retire batches in a running scene, share
 an asset's geometry pages and render relative to the eye. The [current example](../../../README.md#streaming-a-block)
-loads one block. This proposal puts the reusable decisions **between blocks** in
+loads one block. The scheduler handles decisions **between blocks** in
 an optional Infinity module. It preserves the current API and per-asset page scheduler.
 
 ## 1. Boundaries
 
 | Owner | Responsibility |
 | --- | --- |
-| Infinity block streaming, proposed | Keep a bounded set of placements, predict demand, reconcile candidates, share source loads, reserve bytes, pace optional uploads, cancel work and expose counters. |
+| Infinity block streaming | Keep a bounded set of placements, predict demand, reconcile candidates, share source loads, reserve bytes, pace optional uploads, cancel work and expose counters. |
 | Infinity renderer, existing | Register instances, choose geometry detail, stream pages, bind materials, render and retire resources behind submission fences. |
 | Content producer, for example Knox3D | Publish immutable content versions, bounds, stable source identifiers, cost inputs, geometry, textures and optional coarse coverage. No game loop. |
 | Application, for example Sunsphere Explorer | Supply a bounded spatial query, cameras and quality policy. Load the chosen formats, place instances in the right scenes, update shadows, supply fallback coverage and manage gameplay. |
@@ -50,7 +50,7 @@ application partitions the device allowance between them. V1 has no process-wide
 registry, persistent disk cache, page-format changes, new shaders or automatic
 changes to resolution, geometry, error thresholds or collision data.
 
-## 2. Proposed public contract
+## 2. Public contract
 
 Export named functions and types from the existing package root. Keep stream state
 plain, with internal fields marked `@internal`. Operations live in functions. Adapter
@@ -100,6 +100,7 @@ export interface BlockOptions<T, S, P> {
     readonly remove: (placement: P) => void
     readonly release: (source: S) => void
     readonly query: (query: BlockQuery, emit: (block: BlockCandidate<T>) => boolean) => void
+    readonly onError?: (error: unknown, block: BlockCandidate<T>) => void
     readonly wake?: () => void
 }
 export interface BlockFrame {
@@ -264,7 +265,7 @@ Take the best priority across all views and deduplicate by placement key.
 | 0 | Intersects the current view | Minimum squared distance from focus to candidate box |
 | 1 | Box gap from the view is at most `warmDistance` | Minimum squared box gap |
 | 2 | Moving view intersects it during this sweep | Earliest entry in seconds |
-| 3 | Already active or pending and within `retainDistance` | Minimum squared box gap |
+| 3 | Staging, staged or resident and within `retainDistance` | Minimum squared box gap |
 
 Box gap is Euclidean distance using the nonnegative separation on each axis.
 To compute entry time, start with `[0,1]`. On each axis intersect this interval with
@@ -283,7 +284,7 @@ attempt sets `truncated` and returns false. At most `maxViews * maxCandidates`
 records enter the union. Report truncation as incomplete coverage even when all
 known blocks are resident. After ranking, keep at most `maxPlacements` admitted
 records, of which at most `maxPredictions` can be priority 2. Never start a new
-request just to fill the retention band. Empty views release everything.
+request just to fill the retention band. Release waiting placements there so they cannot hold a reservation indefinitely. Empty views release everything.
 
 For C emitted candidates, V views and A live or draining placements, the target is
 O(C log C + A + V) work, O(C + A + V) scheduler memory and a bounded upload queue.
@@ -398,7 +399,7 @@ users calls `release` once. A late stage result calls `remove` once before dropp
 its reference. Release a ready source once after the final removal. No idle cache
 survives that event. The retention distance handles short reversals.
 
-- Invoke callbacks outside map iteration over mutable records. Normalize synchronous
+- Keep adapter callbacks non-reentrant while reconciling records. Use `onError(error, block)` to report a failed preparation or stage. Normalize synchronous
   throws from preparation, staging and upload into failures. The adapter unwinds
   any partial resources before rejecting. A resolved result transfers cleanup to
   the scheduler, even on abort. `show`, `remove`, `release` and `wake` must be
@@ -623,13 +624,16 @@ or retaining resources in a global registry.
 
 ## 10. Implementation sequence and dependencies
 
-Paths in steps 1–3 are relative to the repository root. Each step can
-ship behind explicit imports. No app needs to turn it on when upgrading.
+The engine implements steps 1–3 under `packages/babylon-lite/src/block-streaming/`.
+The [unit tests](../../../tests/lite/unit/block-streaming/) exercise the scheduler with controlled loaders.
+The [integration test](../../../tests/lite/integration/block-streaming/mesh-lod.test.ts) exercises a shared source in two registered scenes.
+Steps 4–5 and transport and batch limits in §8 are application integration work.
+The exit conditions and §11 describe the full validation plan, including checks still pending.
 
 | Step | Files and responsibility | Exit condition |
 | --- | --- | --- |
 | 1 | `packages/babylon-lite/src/block-streaming/window.ts` and `budget.ts` implement pure ranking and reservation math. | Compare with exhaustive small-world oracles. Verify all memory and count limits. |
-| 2 | `block-streaming/stream.ts` in the same directory owns records, ticks, cancellation, retries and disposal. Add `pacing.ts` for the upload queue and timing policy. | Deterministic fake loaders pass all lifecycle tests, including shutdown without a next frame. |
+| 2 | `block-streaming/stream.ts` in the same directory owns records, ticks, cancellation, retries and disposal. Use `pacing.ts` for the upload queue and timing policy. | Deterministic fake loaders pass all lifecycle tests, including shutdown without a next frame. |
 | 3 | Export by name in `packages/babylon-lite/src/index.ts`. Document a small synthetic adapter and build the package. | A downstream project can use the public declarations. Consumers omitting streaming pay no runtime cost. |
 | 4 | Switch the experimental city preview to a thin adapter. Compare the old and new schedulers in separate sessions with identical settings. | Comparable coverage, image quality, frame times and memory. Remove duplicated scheduling only after the comparison. |
 | 5 | Pilot in Sunsphere Explorer behind a session flag. Keep its current preload path available during validation. | Confirm main and shadow views, gameplay and startup. Pin the validated Infinity revision. |

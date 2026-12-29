@@ -74,8 +74,18 @@ describe("MeshLoD is opt-in and tree-shakable", () => {
                     `console.log(createEngine, createSceneContext, createPbrMaterial, createHemisphericLight, rebuildMaterial);\n`
             )
         );
-        for (const sentinel of [...MESHLOD_SENTINELS, ...FACADE_SENTINELS]) {
+        for (const sentinel of [...MESHLOD_SENTINELS, ...FACADE_SENTINELS, "Invalid block stream", "createBlockStream", "updateBlockStream"]) {
             expect(code, `unrelated import retained MeshLoD code (${sentinel})`).not.toContain(sentinel);
+        }
+    }, 180_000);
+
+    it("bundles the standalone block scheduler without MeshLoD, shader or codec code", async () => {
+        const code = allCode(
+            await bundleChunks(`import {createBlockStream,updateBlockStream} from ${JSON.stringify(SRC_ENTRY)}; console.log(createBlockStream,updateBlockStream);`)
+        );
+        expect(code).toContain("Invalid block stream");
+        for (const sentinel of [...MESHLOD_SENTINELS, ...FACADE_SENTINELS, "createShaderModule", "meshopt_decoder"]) {
+            expect(code).not.toContain(sentinel);
         }
     }, 180_000);
 

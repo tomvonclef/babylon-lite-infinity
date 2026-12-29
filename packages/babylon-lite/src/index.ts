@@ -1654,6 +1654,11 @@ export {
     tickFlowGraph,
 } from "./flow-graph/index.js";
 
+// Optional block streaming (the host supplies the spatial index and loaders).
+export { createBlockStream, updateBlockStream, confirmBlockFrame, retryBlockLoads, disposeBlockStream } from "./block-streaming/stream.js";
+export type { BlockStream } from "./block-streaming/stream.js";
+export type { BlockPoint, BlockBounds, BlockView, BlockQuery, BlockCandidate, BlockOptions, BlockFrame, BlockStats } from "./block-streaming/types.js";
+
 // ─── MeshLoD (opt-in, tree-shakable) ─────────────────────────────────
 // Clustered level-of-detail streaming for large static meshes. Importing the
 // facade has no side effects and pulls in no runtime/decoder/material chunks;

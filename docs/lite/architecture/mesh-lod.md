@@ -28,8 +28,7 @@ allocation stays the same. To bound memory across the world, the application
 must also limit how many assets it retains and account for textures and other
 resources outside these page caches.
 
-The [block streaming proposal](block-streaming.md) describes a separate, optional
-scheduler for these decisions. Its reservation model accounts for shared assets
+The optional [block scheduler](block-streaming.md) manages these decisions using the application's bounds and byte estimates. Its reservation model accounts for shared assets
 and retained batch capacity across placements.
 
 ## 2. Supported materials
