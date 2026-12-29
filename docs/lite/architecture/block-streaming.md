@@ -148,9 +148,12 @@ once the declaration build strips internal fields.
   and speed. Validate finite ordered bounds, finite coordinates, nonempty keys,
   unique view IDs, nonnegative distances and `retainDistance >= warmDistance`.
   Distance is measured from the view box. A null timing sample means unavailable.
-- Byte costs and counts are safe integers. Either cost may be zero. Limits and
-  timeout are positive except that `maxPredictions` may be zero. Require
-  `maxCandidates >= maxPlacements >= maxPlacementsLoading >= maxSourcesLoading`.
+- Require nonnegative safe integers for `sourceBytes` and `placementBytes`
+  independently, even if their sum fits. Validate each during the existing
+  candidate pass. Upload byte counts must also be nonnegative safe integers.
+  Counts and byte limits are positive safe integers except that `maxPredictions`
+  may be zero. Require a positive finite timeout, `maxCandidates >= maxPlacements`
+  and each loading limit between 1 and `maxPlacements` inclusive.
   Reject invalid options before creating resources and invalid input before
   mutating the current plan. Check arithmetic before multiplication or addition.
 - `key` identifies one immutable world placement, including its transform. `source`
@@ -226,9 +229,12 @@ already running may settle. The scheduler starts no new preparation or staging
 and submits no queued upload until a tick. An in-flight `loadMeshLoD` can still
 decode and upload pinned pages. A timer can expire a deadline during a pause.
 
-An on-demand host supplies `wake` to schedule a future tick. Coalesce notifications
-for queued work, completions, aborts, retry and timeout. Keep ticking while uploads,
-staged results or runnable work need a frame. Never wake just to sample timing.
+For adapters supporting on-demand rendering, `wake` schedules a future tick for
+**block work only**. It receives no MeshLoD page or GPU readback events.
+See [MeshLoD frame scheduling](#meshlod-frame-scheduling) for the V1 restriction.
+Coalesce notifications for queued work, completions, aborts, retry and timeout.
+Keep ticking while uploads, staged results or runnable work need a frame.
+Never wake just to sample timing.
 A host must never block its first tick waiting for a promise that requires a tick. Keep the current camera as input
 when only the queue changes. Ignore duplicate confirmations. Never re-enter an
 update through application callbacks.
@@ -319,10 +325,11 @@ bound for preparation scratch in S. A server can answer a range request with
 HTTP 200 even on a fine-page read. Budget for retained whole files and concurrent
 response bodies, or use a bounded `request.fetch` that rejects whole-file
 responses and enforces byte limits before handing data to the loader. Include
-per-copy transforms, selection, draw and staging storage across all scene bindings in B. Use conservative bounds for
-rounded buffer growth and the worst supported batch size. Reject an incompatible
-descriptor before starting a load. The adapter must refuse a variant that would
-exceed the declared allocation before making that allocation.
+per-copy transforms, selection, draw and staging storage across all scene
+bindings in B. Use conservative bounds for rounded buffer growth and the worst
+supported batch size. Reject incompatible descriptors before loading. The
+adapter must refuse a variant that would exceed its declared allocation
+before making that allocation.
 
 For S = 10 MiB and B = 3 MiB, four staged copies cost 22 MiB. Returning to one
 still costs 22 MiB, of which 9 MiB is retained capacity. A second copy then fits
@@ -335,7 +342,8 @@ This is a cap on **logical reservations**. Resources pending a GPU fence, browse
 caches, driver storage, renderer transients and application fallback assets can
 outlive or exceed these estimates. Set aside headroom outside the stream. A lower
 MeshLoD page budget alone cannot shrink an allocated arena. Retiring GPU resources
-continues to use the existing renderer path.
+continues to use the existing renderer path. Budget separately for
+[transfers still draining after eviction](#range-requests-across-evictions).
 
 ### Reconcile in two passes
 
@@ -413,12 +421,14 @@ survives that event. The retention distance handles short reversals.
 - On disposal, close admission immediately, clear timers, invalidate every
   ticket and reject **every** queued upload promise before clearing the queue.
   Signal abort and run cleanup even without another frame. Return the
-  same completion promise on repeated disposal. It settles after all operations
-  and cleanups, independently of GPU fences. Reject updates after close and
-  ignore late confirmations and retries. On device loss the host closes the
-  stream and creates a fresh one after recovery. Never reuse a previous device's
-  source or placement. For normal shutdown stop producers, await stream disposal,
-  dispose the scene and task consumers, then await
+  same completion promise on repeated disposal. It settles after all scheduler
+  operations and cleanups, independently of adapter transport and GPU fences.
+  Reject updates after close and ignore late confirmations and retries.
+  On device loss the host closes the stream and creates a fresh one after
+  recovery. Never reuse a previous device's source or placement.
+  For normal shutdown stop producers, close the adapter's
+  request queue to new work, await stream disposal and drain outstanding
+  transport operations. Dispose the scene and task consumers, then await
   [`waitForGpuResourceRetirements(engine)`](../../../packages/babylon-lite/src/engine/gpu-resource-retirement.ts)
   before destroying the healthy engine. Propagate fence failures. This teardown
   also flushes releases when no subsequent frame will submit.
@@ -426,9 +436,12 @@ survives that event. The retention distance handles short reversals.
 ## 7. Frame pacing
 
 Start with a 60 Hz reference profile. Treat these constants as hypotheses for
-measurement before selecting defaults. Keep the count limits configurable.
-A typical configuration allows two preparing sources and three simultaneous
-stages. Reserve the last slot of each pool for visible demand. A shared source
+measurement before selecting defaults. Bound preparation and staging independently.
+For example, with eight placements, four sources can prepare while just one
+placement stages at a time. This overlaps downloads without launching four
+scene builds at once. Conversely, several placements can stage from one shared
+source. A typical starting point is two preparations and three stages.
+Reserve the last slot of each pool for visible demand. A shared source
 inherits its most urgent user's priority. Abort stale speculative work on a turn.
 When a visible request is waiting, stop launching lower priorities in that pool.
 
@@ -495,6 +508,45 @@ A standard KTX2 texture requiring `invertY` cannot be used directly.
    variant. [GPU selection overflow](mesh-lod.md#122-per-binding-resources)
    can suppress a draw and report `MLOD_DEVICE_LIMIT` on a later update. Treat
    this as a render failure even after confirmation.
+
+### Range requests across evictions
+
+A MeshLoD adapter using HTTP shares one bounded transport across active and
+retiring sources in the accounting domain. [Asset disposal](../../../packages/babylon-lite/src/mesh-lod/mesh-lod.ts)
+signals abort synchronously. A [range read](../../../packages/babylon-lite/src/mesh-lod/mesh-lod-range-source.ts)
+can still be waiting for its response body. Repeatedly evicting the only
+placement can otherwise leave one unfinished read per visit.
+
+- Cap simultaneous transfers and bytes in flight, including fine pages. Reserve
+  capacity for bootstrap reads so background refinement cannot occupy every
+  slot or exhaust the byte allowance. Bound the wait queue too. Unlink cancelled
+  waiters immediately and reject excess work through the existing load error path.
+- Take a slot and a conservative byte allowance before starting I/O. Hold both
+  until the body finishes or cancellation actually settles, including on bad
+  headers, early rejection and late completion. Release exactly once. Resolving
+  `fetch` at headers or signalling abort is too early. Use a transport that
+  observes body completion without copying a second buffer. Bound retained
+  request state as well as payloads when setting aside memory outside the stream.
+- Reuse the same limits across revisits and device recovery until old requests
+  drain. A stuck read holds its slot. Never create a fresh pool to bypass it.
+  Advance waiters on settlement. Do no transport scans or waits in the frame
+  loop. Only shutdown waits for all outstanding bodies to settle.
+
+### MeshLoD frame scheduling
+
+V1 supports streaming refinement in hosts already rendering continuously while
+active. Use their existing frame loop. A [GPU readback](../../../packages/babylon-lite/src/mesh-lod/mesh-lod-runtime.ts)
+can request fine pages after the last block confirmation. A later frame picks
+up resident pages or reports delayed selection errors even at a stationary
+camera. Reuse the host's existing shadow invalidation when caster detail changes.
+If a host caches shadows and cannot detect those changes, keep those casters on
+its previous loading path. Avoid rebuilding all shadow maps every frame.
+
+Leave on-demand MeshLoD hosts on their existing path until the renderer can
+notify them of page residency changes, pending selection work and delayed
+errors. Coalesce those events into one pending redraw per host. Do not wake on
+unchanged readbacks, poll idle assets, force continuous rendering or add another
+animation loop. A host with no streaming enabled pays for none of this work.
 
 **Pipeline and shader behavior.** No new shader, vertex format, bind group,
 depth state, pass or selection algorithm. The [MeshLoD pipeline](mesh-lod.md)
@@ -575,6 +627,23 @@ when implementing the corresponding module.
 | `tests/lite/integration/block-streaming/` | Stage multiple bindings in two registered scenes. Fail the second binding, fail a deferred build at render, skip submission and attempt a second update, drain after the final submission, lose the device and unload during a build. Simulate selection overflow after confirmation and move a warm instance into view. Verify fallback, scene membership, final retirement and no premature asset disposal. Repeat at ±2³³ world units. |
 | `tests/lite/build/block-streaming-tree-shaking.test.ts` | Bundle no streaming, scheduler alone and an adapter. Verify absent scheduler bytes when unused, no implicit MeshLoD or codec imports and root-only declarations. Include public API, lazy import cycle and handedness guards. |
 
+Add four focused regression cases before enabling the adapter.
+
+- Reject negative, fractional and unsafe costs in either field before changing
+  reservations. Accept zero. Verify that removing a user never raises the charge.
+- With eight placements, test four preparations and one stage, then one
+  preparation and four stages. Assert each independent peak and visible
+  progress when the other pool is busy.
+- With one placement, stall fine-page bodies after headers across repeated
+  evictions. Assert fixed transfer, byte and waiter bounds, available bootstrap
+  capacity, no double release on late settlement and complete shutdown drainage.
+- Hold the camera still after confirmation. Deliver a late page, then a delayed
+  overflow in a separate run. Verify refinement and error handling on the existing
+  loop without extra submissions. Before supporting on-demand MeshLoD, verify
+  one redraw for a burst of changes and zero redraws for unchanged results.
+
+### Frame time acceptance
+
 For user or CI performance validation, replay the same 1280 × 720 camera route
 with the same content, device, quality and cache conditions. Repeat a 20-second
 lap, a cold start, fast travel at 288 m/s with two jump reversals, CPU throttling
@@ -584,6 +653,12 @@ peak reservations, queued uploads and memory after settling. Pair long frames
 with Chromium traces and system pressure before assigning a cause. Compare early
 and late laps for retained growth. Require zero unexplained missing coverage,
 no growth with distance after warmup and no repeatable regression beyond the
-baseline run-to-run spread. Compare settled images, silhouettes, terrain seams
-and shadows from identical cameras. Verify collisions independently. A faster
-run that loses detail or skips work fails the comparison.
+baseline run-to-run spread. Alternate baseline and candidate runs at least
+three times each. Compare p95 and p99, missed refresh intervals and long-frame
+counts separately, even if average FPS is unchanged. Include an idle camera
+and a rapid eviction run. Track time to first usable geometry and to settled
+detail so throttling cannot conceal slower loading. Block rollout on a repeatable
+regression and isolate the responsible change before tuning concurrency.
+Compare settled images, silhouettes, terrain seams and shadows from identical
+cameras. Verify collisions independently. A faster run that loses detail or
+skips work fails the comparison.

@@ -45,7 +45,7 @@ pnpm test:build tests/lite/build/mesh-lod-tree-shaking.test.ts tests/lite/build/
 
 The [Knox3D preview](https://github.com/tomvonclef/knox3d/tree/main/experiments/block-streaming) supplies the moving window, predictive loading, shared downloads and textures, city budget, terrain fallback and performance counters. Applications using the fork choose their own policies.
 
-The [proposed block streaming architecture](docs/lite/architecture/block-streaming.md) describes how Infinity could manage a moving window, share asset loads and enforce a budget across blocks. The scheduler and its API are still proposals. The example below uses the current API.
+The [proposed block streaming architecture](docs/lite/architecture/block-streaming.md) describes a moving window, shared asset loads and a budget across blocks. It separates download and scene build limits so applications can overlap loading while limiting work on each frame. The first proposed MeshLoD integration uses an app’s existing continuous render loop. The scheduler is still a proposal. The example below uses the current API.
 
 ## Prerequisites
 
