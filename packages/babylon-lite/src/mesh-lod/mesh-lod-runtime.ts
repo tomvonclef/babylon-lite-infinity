@@ -21,6 +21,7 @@ import type { MeshLoDError } from "./mesh-lod-errors.js";
 import type { MeshLoDArena, MeshLoDCpuPageCache, MeshLoDEvictionPolicy } from "./mesh-lod-cache.js";
 import {
     allocateArenaRun,
+    ARENA_BLOCK_BYTES,
     arenaUsedBytes,
     createMeshLoDArena,
     createMeshLoDCpuPageCache,
@@ -909,12 +910,15 @@ function mergedMeshLoDFrame(runtime: MeshLoDAssetRuntime, frame: number): { dema
             stats.maximumUnmetErrorPixels = Math.max(stats.maximumUnmetErrorPixels, snapshot.stats.maximumUnmetErrorPixels);
         }
     }
+    // Only pinned blocks are permanently unavailable. Other pages can age out or retire.
+    const fineBudget = floorToBlocks(runtime.settings.cacheBudgetBytes) - runtime.gpu.arena.pinnedCount * ARENA_BLOCK_BYTES;
     return {
         demand: mergeMeshLoDDemand(demanded).filter(({ pageId }) => {
             const page = runtime.gpu.pages[pageId];
             return (
                 page &&
                 !runtime.pageRecords[pageId]!.pinned &&
+                runtime.pageRecords[pageId]!.decodedBytes <= fineBudget &&
                 (page.state === "unrequested" || page.state === "queued" || page.state === "fetching" || page.state === "retry-wait")
             );
         }),

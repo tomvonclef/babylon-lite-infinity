@@ -30,7 +30,7 @@ This comparison uses **@babylonjs/lite 1.48.0**, the version installed by Knox3D
 | Load pinned geometry | Page decoding has no configurable time slice. | `loadMeshLoD` accepts `yieldAfterMs` to let the browser run between pages. A single page can exceed the interval. |
 | Draw a settled view | Each visible GPU batch selects detail and draws indirectly each frame. | Opt in with `enableMeshLoDSelectionReuse(asset)` to keep a stable selection and draw its confirmed vertex count directly. |
 
-Infinity also skips GPU selection for fully hidden batches, groups readbacks, reuses compatible render pipelines and speeds up CRC32C checks. Geometry still decodes on the main thread.
+Infinity also skips GPU selection for fully hidden batches, groups readbacks, reuses compatible render pipelines and speeds up CRC32C checks. Geometry still decodes on the main thread. MeshLoD skips requests for fine pages that cannot fit alongside pinned geometry and reconsiders them when the budget grows.
 
 For slow cameras in metre-scale worlds, call `enableMeshLoDSelectionReuse(asset)` after loading and before the first draw. The selector includes extra geometry around the view so that small movements can reuse it. This trades some extra triangles and a small delay in detail changes for fewer GPU dispatches. The default remains per-frame selection. See [selection reuse](docs/lite/architecture/mesh-lod.md#selection-reuse) for limits.
 
@@ -45,7 +45,7 @@ pnpm test:build tests/lite/build/mesh-lod-tree-shaking.test.ts tests/lite/build/
 
 The [Knox3D preview](https://github.com/tomvonclef/knox3d/tree/main/experiments/block-streaming) supplies the moving window, predictive loading, shared downloads and textures, city budget, terrain fallback and performance counters. Applications using the fork choose their own policies.
 
-The [proposed block streaming architecture](docs/lite/architecture/block-streaming.md) describes a moving window, shared asset loads and a budget across blocks. It separates download and scene build limits so applications can overlap loading while limiting work on each frame. The first proposed MeshLoD integration uses an app’s existing continuous render loop. The scheduler is still a proposal. The example below uses the current API.
+The [proposed block streaming architecture](docs/lite/architecture/block-streaming.md) describes a moving window, shared asset loads and a budget across blocks. It proposes queuing downloads under load and limiting new batch builds and upload bytes per frame. The first proposed MeshLoD integration uses an app’s existing continuous render loop. The scheduler is still a proposal. The example below uses the current API.
 
 ## Prerequisites
 

@@ -193,6 +193,25 @@ afterEach(() => {
 });
 
 describe("MeshLoD GPU streaming — demand readback + adaptive draw growth", () => {
+    it("requires enough whole blocks for the demanded page and accepts an exact fit", async () => {
+        harness = await setup();
+        const { asset, runtime } = harness;
+        const id = runtime.pageRecords.findIndex((record) => !record.pinned);
+        const exact = arenaUsedBytes(runtime.gpu.arena) + roundPageAllocation(runtime.pageRecords[id]!.decodedBytes);
+        const read = vi.spyOn(runtime.source, "read");
+        for (const budget of [exact - 1, exact]) {
+            setMeshLoDCacheBudget(asset, budget);
+            harness.flush();
+            const state = harness.batchState();
+            const control = syntheticControl(state, id, 2048, { count: 1, visible: 1, triangles: 1, fallback: 1 });
+            applyMeshLoDGpuReadback(runtime, state, control, runtime.gpu.pages.length, runtime.generation, runtime.frameIndex);
+            await harness.settle();
+            harness.submit();
+            expect(read).toHaveBeenCalledTimes(budget === exact ? 1 : 0);
+            expect(runtime.gpu.pages[id]!.state).toBe(budget === exact ? "gpu-resident" : "unrequested");
+        }
+    });
+
     it("replaces a cold fine page under a tight budget while GPU submission fences continue overlapping", async () => {
         harness = await setup({ residencyHoldFrames: 1 });
         const { runtime, engine } = harness;

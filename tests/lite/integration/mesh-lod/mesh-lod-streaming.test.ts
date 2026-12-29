@@ -185,6 +185,30 @@ afterEach(() => {
 });
 
 describe("MeshLoD streaming — progressive fine residency", () => {
+    it("keeps drawing coarse geometry without fine requests at the pinned budget and resumes after an increase", async () => {
+        const server = streamServer(statueFile(), "deliver");
+        const h = await setup("https://cdn.test/statue.mlod", server.fetch);
+        const diagnostics = h.asset.diagnostics;
+        const budget = diagnostics.gpuCacheBudgetBytes;
+        setMeshLoDCacheBudget(h.asset, diagnostics.gpuCacheUsedBytes);
+        for (let i = 0; i < 3; i++) {
+            h.frame(3);
+            await h.settle();
+            h.submit();
+            expect(diagnostics.fallbackGroupCount).toBeGreaterThan(0);
+            expect(diagnostics.renderedTriangleCount).toBeGreaterThan(0);
+        }
+        expect(server.fineRequests).toBe(0);
+
+        setMeshLoDCacheBudget(h.asset, budget);
+        h.frame(3);
+        await h.settle();
+        h.submit();
+        expect(server.fineRequests).toBeGreaterThan(0);
+        expect(diagnostics.residentPageCount).toBeGreaterThan(1);
+        disposeMeshLoDAsset(h.asset);
+    });
+
     it("streams fine pages resident across frames and satisfies demanded groups", async () => {
         const file = statueFile();
         const server = streamServer(file, "deliver");

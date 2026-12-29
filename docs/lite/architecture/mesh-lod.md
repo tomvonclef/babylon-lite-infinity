@@ -459,7 +459,14 @@ a positive decoded allocation no larger than
 256 KiB. Metadata validation rejects larger declarations even when the
 fine-page bytes have not been fetched, and the decoder rechecks the bound
 before allocating staging memory or invoking the codec. Pinned coarse pages
-cannot be evicted. Fine pages follow age/priority eviction after the
+cannot be evicted. At CPU and GPU demand merge, subtract the pinned allocation
+from the budget rounded down to whole blocks. Skip a fine page if its decoded
+size exceeds this remainder, even with every other fine page evicted. This
+avoids repeatedly fetching or decoding pages that cannot fit. Keep the coarse
+cut visible and reconsider demand on later frames, including after a budget
+increase. Existing transfers follow their usual cancellation and completion
+rules. Temporary pressure from evictable or in-flight pages does not suppress
+demand. Fine pages follow age/priority eviction after the
 120-frame hold, but pages referenced by an in-flight frame cannot be
 reclaimed. Protection is acquired while recording GPU selection (before
 the page-state buffer is consumed), and released behind that submission's

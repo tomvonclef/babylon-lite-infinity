@@ -438,9 +438,9 @@ survives that event. The retention distance handles short reversals.
 Start with a 60 Hz reference profile. Treat these constants as hypotheses for
 measurement before selecting defaults. Bound preparation and staging independently.
 For example, with eight placements, four sources can prepare while just one
-placement stages at a time. This overlaps downloads without launching four
-scene builds at once. Conversely, several placements can stage from one shared
-source. A typical starting point is two preparations and three stages.
+placement stages at a time. These limits count callbacks. One placement can
+still start many batch builds across multiple scenes. A typical starting
+point is two preparations and three stages.
 Reserve the last slot of each pool for visible demand. A shared source
 inherits its most urgent user's priority. Abort stale speculative work on a turn.
 When a visible request is waiting, stop launching lower priorities in that pool.
@@ -461,9 +461,12 @@ When a visible request is waiting, stop launching lower priorities in that pool.
   invalid byte counts and any closed, aborted, settled or obsolete source ticket
   immediately. This includes a decoder that finishes after disposal, when no
   frame can ever drain its request. Check the ticket again before submission.
-  Drain in current priority order on update. Allow 2 MiB per update in limited
-  mode, with a single larger first item allowed for progress. In normal mode drain the bounded queue once. Reject
-  stale items without calling `submit`. Resolve after synchronous submission.
+  Drain in current priority order on update. Start with 8 MiB per update in
+  normal mode and 2 MiB in limited mode. Allow one oversized first item for
+  progress, then stop. Otherwise stop before the first item that would exceed
+  the remaining allowance. Leave it queued and request another frame. Split
+  large uploads at natural boundaries such as mip levels where possible.
+  Reject stale items without calling `submit`. Resolve after synchronous submission.
   Waiting for GPU completion inside this callback would block the next frame.
   This gate only paces work explicitly routed through it. MeshLoD's own page
   uploads, stage builds and driver work remain separate.
@@ -490,8 +493,15 @@ A standard KTX2 texture requiring `invertY` cannot be used directly.
    If one primitive fails, cancel and drain its siblings before rejecting.
 2. In `stage`, call `createMeshLoDInstance(asset, material, { visible: false })`
    per binding, set the absolute transform and call `addMeshLoDToScene`. Record
-   each successful addition for rollback. Await `whenSceneBuildsComplete` for
-   every affected registered scene. Recheck the signal across awaits.
+   each successful addition for rollback. Share one allowance across all staging
+   callbacks and scenes per update. Start with two new asset/material batches
+   in normal mode or one in limited mode. Count a pair separately in each scene.
+   Reusing a known live batch consumes no new build slot. Count unknown pairs
+   as new. When out of slots, resume in priority order at the next host update,
+   rechecking cancellation before adding anything. Abort must also unblock a
+   suspended stage without a tick. Keep partial placements hidden. After the
+   last addition, await `whenSceneBuildsComplete` for every affected registered
+   scene. Recheck the signal across awaits.
 3. In `show`, set `visible = true` even for prefetched instances and rely on
    renderer culling. A host using tighter visibility must refresh it on every
    change, since `show` runs only once. Invalidate affected cached shadow passes.
@@ -519,8 +529,16 @@ placement can otherwise leave one unfinished read per visit.
 
 - Cap simultaneous transfers and bytes in flight, including fine pages. Reserve
   capacity for bootstrap reads so background refinement cannot occupy every
-  slot or exhaust the byte allowance. Bound the wait queue too. Unlink cancelled
-  waiters immediately and reject excess work through the existing load error path.
+  slot or exhaust the byte allowance. Check that the largest supported read
+  can fit its class. Size the wait queue for the maximum admitted assets times
+  their per-asset request limit, plus concurrent bootstrap reads. Use the maximum
+  number of primitives per source when converting placements to asset counts.
+  Bound any increases to request limits by the same calculation. Unlink cancelled
+  waiters immediately. Active transfers keep their own slots while draining.
+- A full transport delays reads within their reserved slots. Resume them on
+  settlement without polling. Never represent local congestion as a failed
+  fetch. Exhausting the network retry count would mark a valid fine page
+  terminally failed. Real network and data errors keep their usual behavior.
 - Take a slot and a conservative byte allowance before starting I/O. Hold both
   until the body finishes or cancellation actually settles, including on bad
   headers, early rejection and late completion. Release exactly once. Resolving
@@ -627,16 +645,21 @@ when implementing the corresponding module.
 | `tests/lite/integration/block-streaming/` | Stage multiple bindings in two registered scenes. Fail the second binding, fail a deferred build at render, skip submission and attempt a second update, drain after the final submission, lose the device and unload during a build. Simulate selection overflow after confirmation and move a warm instance into view. Verify fallback, scene membership, final retirement and no premature asset disposal. Repeat at ±2³³ world units. |
 | `tests/lite/build/block-streaming-tree-shaking.test.ts` | Bundle no streaming, scheduler alone and an adapter. Verify absent scheduler bytes when unused, no implicit MeshLoD or codec imports and root-only declarations. Include public API, lazy import cycle and handedness guards. |
 
-Add four focused regression cases before enabling the adapter.
+Add focused regression cases before enabling the adapter.
 
 - Reject negative, fractional and unsafe costs in either field before changing
   reservations. Accept zero. Verify that removing a user never raises the charge.
 - With eight placements, test four preparations and one stage, then one
   preparation and four stages. Assert each independent peak and visible
   progress when the other pool is busy.
+- Stage eight new pairs across two scenes alongside four ready 8 MiB uploads.
+  Verify both per-update limits, reuse of existing batches, continued drawing
+  of fallback coverage and complete rollback on cancellation between updates.
 - With one placement, stall fine-page bodies after headers across repeated
   evictions. Assert fixed transfer, byte and waiter bounds, available bootstrap
   capacity, no double release on late settlement and complete shutdown drainage.
+  Hold the queue full beyond both retry delays. Once space returns, visible
+  pages must refine without a retry or reload.
 - Hold the camera still after confirmation. Deliver a late page, then a delayed
   overflow in a separate run. Verify refinement and error handling on the existing
   loop without extra submissions. Before supporting on-demand MeshLoD, verify
