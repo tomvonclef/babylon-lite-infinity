@@ -28,6 +28,10 @@ allocation stays the same. To bound memory across the world, the application
 must also limit how many assets it retains and account for textures and other
 resources outside these page caches.
 
+The [block streaming proposal](block-streaming.md) describes a separate, optional
+scheduler for these decisions. Its reservation model accounts for shared assets
+and retained batch capacity across placements.
+
 ## 2. Supported materials
 
 The material-owned renderer supports opaque PBR metallic-roughness (including

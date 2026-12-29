@@ -45,6 +45,8 @@ pnpm test:build tests/lite/build/mesh-lod-tree-shaking.test.ts tests/lite/build/
 
 The [Knox3D preview](https://github.com/tomvonclef/knox3d/tree/codex/babylon-block-streaming/experiments/block-streaming) supplies the moving window, predictive loading, shared downloads and textures, city budget, terrain fallback and performance counters. Applications using the fork choose their own policies.
 
+The [proposed block streaming architecture](docs/lite/architecture/block-streaming.md) describes how Infinity could manage a moving window, share asset loads and enforce a budget across blocks. The scheduler and its API are still proposals. The example below uses the current API.
+
 ## Prerequisites
 
 - **Node.js** 22.13+, 24.x, or 26+ (Vitest 5 no longer supports Node 20; CI runs Node 22)
