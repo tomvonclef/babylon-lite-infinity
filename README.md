@@ -92,7 +92,9 @@ one asset and places one instance at the origin with a supported opaque PBR mate
 ```ts
 import { addMeshLoDToScene, createMeshLoDInstance, disposeMeshLoDAsset, loadMeshLoD, removeMeshLoDFromScene, whenSceneBuildsComplete } from "@babylonjs/lite";
 
-const asset = await loadMeshLoD(engine, "/mesh-lod/harvard-yenching_institute_statue.mesh000.prim000.mlod");
+const asset = await loadMeshLoD(engine, "/mesh-lod/harvard-yenching_institute_statue.mesh000.prim000.mlod", {
+    yieldAfterMs: 4,
+});
 const instance = createMeshLoDInstance(asset, sourcePrimitive.material);
 addMeshLoDToScene(scene, instance);
 await whenSceneBuildsComplete(scene); // Before drawing an on-demand frame
@@ -102,6 +104,12 @@ function unloadBlock() {
     disposeMeshLoDAsset(asset);
 }
 ```
+
+The optional `yieldAfterMs` lets the browser handle input and draw frames during a
+large initial load. The example checks elapsed time before each pinned page and
+yields after 4 ms. Parsing the metadata and decoding one page can each take longer.
+Omit the option to load without yielding. The loader checks CRC32C on the same data
+in both modes. The option leaves fine-page streaming and memory limits unchanged.
 
 For long trips, create the engine with both `useHighPrecisionMatrix: true` and
 `useFloatingOrigin: true` before creating the camera and instances. Keep local
@@ -134,6 +142,18 @@ for the runtime design. The model is
 licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); credit
 the author and link the license when redistributing the source or converted
 assets. Other models are not bundled with this demo.
+
+### Test in Knox3D
+
+Build this fork with `pnpm build:lib`. In the Knox3D streaming checkout, follow the
+[preview setup](https://github.com/tomvonclef/knox3d/blob/codex/babylon-block-streaming/docs/exporting.md#try-the-moving-block-window).
+Rebuild the preview bundle with `npm run prepare:infinity -- ../babylon-lite-infinity`
+after each library build, then run `npm run dev:stream` and select **Infinity · LoD**.
+
+From a second terminal in Knox3D, use `npm run bench:stream -- --mode=city --trace`
+to save a rolling Chromium trace. See the
+[trace guide](https://github.com/tomvonclef/knox3d/blob/codex/babylon-block-streaming/docs/exporting.md#trace-a-long-frame-in-chromium)
+for stress tests, CPU slowdown and interpreting the frame and loading reports.
 
 ## Available Scripts
 
