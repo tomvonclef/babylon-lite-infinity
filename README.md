@@ -1,6 +1,7 @@
 # Babylon-Lite-Infinity
 
-[Babylon-Lite-Infinity](https://github.com/tomvonclef/babylon-lite-infinity) is a WebGPU-first fork of
+[Babylon-Lite-Infinity](https://github.com/tomvonclef/babylon-lite-infinity) is a fork of the WebGPU-only,
+tree-shakable 3D engine
 [Babylon Lite](https://github.com/BabylonJS/Babylon-Lite) for experimenting with large streamed worlds
 such as Knox3D. The goal is to keep memory use bounded as the camera travels through a city.
 
