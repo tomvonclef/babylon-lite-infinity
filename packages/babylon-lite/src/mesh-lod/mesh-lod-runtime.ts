@@ -14,7 +14,7 @@ import type { EngineContext } from "../engine/engine.js";
 import type { MeshLoDAsset, MeshLoDDebugView, MeshLoDDiagnostics, MeshLoDRequestOptions, MeshLoDSelectionMode, MeshLoDSource } from "./mesh-lod.js";
 import type { ParsedMeshLoDContainer } from "./mesh-lod-format.js";
 import type { MeshLoDRangeSource } from "./mesh-lod-range-source.js";
-import { parseMeshLoDContainer, readBootstrapExtent, toMeshLoDMetadata } from "./mesh-lod-format.js";
+import { PAGE_MAX_BYTES, parseMeshLoDContainer, readBootstrapExtent, toMeshLoDMetadata } from "./mesh-lod-format.js";
 import { BOOTSTRAP_FIRST_END, concatBytes, createMeshLoDRangeSource, throwIfAborted } from "./mesh-lod-range-source.js";
 import { createMeshLoDError, isMeshLoDError } from "./mesh-lod-errors.js";
 import type { MeshLoDError } from "./mesh-lod-errors.js";
@@ -42,7 +42,7 @@ import type { MeshoptDecoderModule } from "../loader-gltf/meshopt-decode.js";
 import type { MeshLoDReuse } from "./mesh-lod-selection-reuse.js";
 import type { MeshLoDGpuAssetBuffers, MeshLoDGpuSelectedPair } from "./mesh-lod-selection-gpu.js";
 import type { MeshLoDPageDemand, MeshLoDRequestScheduler, MeshLoDSchedulerTimers } from "./mesh-lod-scheduler.js";
-import { createMeshLoDRequestScheduler, disposeMeshLoDRequestScheduler, schedulerQueuedCount, submitMeshLoDDemand } from "./mesh-lod-scheduler.js";
+import { cancelRequest, createMeshLoDRequestScheduler, disposeMeshLoDRequestScheduler, schedulerQueuedCount, submitMeshLoDDemand } from "./mesh-lod-scheduler.js";
 import { retireGpuResources } from "../engine/gpu-resource-retirement.js";
 /** Effective, fully-resolved runtime settings (defaults applied, values validated). */
 export interface MeshLoDEffectiveSettings {
@@ -567,6 +567,25 @@ function pageByteEnd(record: MeshLoDPageRecord): number {
     return record.offset + record.storedBytes - 1;
 }
 
+// Only pinned blocks are permanently unavailable. Other pages can age out or retire.
+function finePageBudget(runtime: MeshLoDAssetRuntime): number {
+    return floorToBlocks(runtime.settings.cacheBudgetBytes) - runtime.gpu.arena.pinnedCount * ARENA_BLOCK_BYTES;
+}
+
+/** @internal Bypass the usual demand grace period only for pages that can no longer fit. */
+export function _pruneMeshLoDRequests(runtime: MeshLoDAssetRuntime): void {
+    const scheduler = runtime.scheduler;
+    const limit = finePageBudget(runtime);
+    if (!scheduler || limit >= PAGE_MAX_BYTES) {
+        return;
+    }
+    for (const request of scheduler.requests.values()) {
+        if (runtime.pageRecords[request.pageId]!.decodedBytes > limit) {
+            cancelRequest(scheduler, request);
+        }
+    }
+}
+
 /** Fetch one fine page's encoded bytes. A retained encoded copy (CPU cache) short-
  *  circuits the network for an evicted-then-re-demanded page (§11.5); otherwise the
  *  range source reads exactly its stored bytes. */
@@ -910,8 +929,7 @@ function mergedMeshLoDFrame(runtime: MeshLoDAssetRuntime, frame: number): { dema
             stats.maximumUnmetErrorPixels = Math.max(stats.maximumUnmetErrorPixels, snapshot.stats.maximumUnmetErrorPixels);
         }
     }
-    // Only pinned blocks are permanently unavailable. Other pages can age out or retire.
-    const fineBudget = floorToBlocks(runtime.settings.cacheBudgetBytes) - runtime.gpu.arena.pinnedCount * ARENA_BLOCK_BYTES;
+    const fineBudget = finePageBudget(runtime);
     return {
         demand: mergeMeshLoDDemand(demanded).filter(({ pageId }) => {
             const page = runtime.gpu.pages[pageId];

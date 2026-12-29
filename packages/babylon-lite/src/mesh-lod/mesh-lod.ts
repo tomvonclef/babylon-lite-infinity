@@ -352,8 +352,8 @@ export function setMeshLoDScreenSpaceError(asset: MeshLoDAsset, pixels: number):
 }
 
 /** Set the effective GPU residency budget (bytes). Must not exceed the immutable
- *  arena capacity chosen at load. Takes effect on the next streaming step, which trims
- *  resident fine pages down to the new budget and gates further uploads. */
+ *  arena capacity chosen at load. A reduction immediately cancels requests that
+ *  cannot fit beside pinned geometry. The next streaming step trims residency. */
 export function setMeshLoDCacheBudget(asset: MeshLoDAsset, bytes: number): void {
     if (!Number.isFinite(bytes) || bytes <= 0) {
         throw invalidOption("cacheBudgetBytes", "a finite number > 0", bytes);
@@ -369,8 +369,12 @@ export function setMeshLoDCacheBudget(asset: MeshLoDAsset, bytes: number): void 
             actual: bytes,
         });
     }
+    const previous = asset._runtime.settings.cacheBudgetBytes;
     asset._runtime.settings.cacheBudgetBytes = bytes;
     (asset.diagnostics as { gpuCacheBudgetBytes: number }).gpuCacheBudgetBytes = bytes;
+    if (bytes < previous) {
+        _runtimeModule?._pruneMeshLoDRequests(asset._runtime);
+    }
 }
 
 /** Pause or resume fine-page streaming. Coarse rendering, resident geometry, and the

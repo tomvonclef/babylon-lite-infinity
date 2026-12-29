@@ -464,9 +464,13 @@ from the budget rounded down to whole blocks. Skip a fine page if its decoded
 size exceeds this remainder, even with every other fine page evicted. This
 avoids repeatedly fetching or decoding pages that cannot fit. Keep the coarse
 cut visible and reconsider demand on later frames, including after a budget
-increase. Existing transfers follow their usual cancellation and completion
-rules. Temporary pressure from evictable or in-flight pages does not suppress
-demand. Fine pages follow age/priority eviction after the
+increase. When the budget shrinks, apply the same test immediately to outstanding
+requests. Cancel only those that can no longer fit, bypassing the ordinary
+obsolescence grace period. This removes queued work, clears retry timers and
+invalidates in-flight results before they can decode or evict a smaller page.
+An aborted transfer keeps its concurrency slot until settlement. A later demand
+can start a fresh request. Temporary pressure from evictable or in-flight pages
+does not suppress demand. Fine pages follow age/priority eviction after the
 120-frame hold, but pages referenced by an in-flight frame cannot be
 reclaimed. Protection is acquired while recording GPU selection (before
 the page-state buffer is consumed), and released behind that submission's

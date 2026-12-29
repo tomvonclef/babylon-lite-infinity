@@ -93,7 +93,6 @@ export interface BlockOptions<T, S, P> {
     readonly maxPredictions: number
     readonly maxSourcesLoading: number
     readonly maxPlacementsLoading: number
-    readonly timeoutMs: number
     readonly prepare: (block: BlockCandidate<T>, signal: AbortSignal,
         upload: (bytes: number, submit: () => void) => Promise<void>) => Promise<S>
     readonly stage: (block: BlockCandidate<T>, source: S, signal: AbortSignal) => Promise<P>
@@ -152,7 +151,7 @@ once the declaration build strips internal fields.
   independently, even if their sum fits. Validate each during the existing
   candidate pass. Upload byte counts must also be nonnegative safe integers.
   Counts and byte limits are positive safe integers except that `maxPredictions`
-  may be zero. Require a positive finite timeout, `maxCandidates >= maxPlacements`
+  may be zero. Require `maxCandidates >= maxPlacements`
   and each loading limit between 1 and `maxPlacements` inclusive.
   Reject invalid options before creating resources and invalid input before
   mutating the current plan. Check arithmetic before multiplication or addition.
@@ -227,7 +226,7 @@ Pause updates when the host cannot submit frames. Continuing to load and evict
 while hidden could accumulate retired arenas waiting for a submission. Work
 already running may settle. The scheduler starts no new preparation or staging
 and submits no queued upload until a tick. An in-flight `loadMeshLoD` can still
-decode and upload pinned pages. A timer can expire a deadline during a pause.
+decode and upload pinned pages. Active I/O can time out during a pause.
 
 For adapters supporting on-demand rendering, `wake` schedules a future tick for
 **block work only**. It receives no MeshLoD page or GPU readback events.
@@ -295,9 +294,9 @@ Any metadata index must also satisfy a bounded query cost independently.
 ## 5. Admission and asset sharing
 
 Keep two maps per stream. The placement map uses `key` and holds the descriptor,
-priority, generation ticket, state, source reference, abort controller, deadline
+priority, generation ticket, state, source reference, abort controller
 and optional result. The source map uses `source` and holds a distinct ticket,
-controller, deadline, state, users, cost pair, capacity watermark, one optional upload
+controller, state, users, cost pair, capacity watermark, one optional upload
 and the prepared value. Store the engine identity, previous view samples, frame
 number, pacing state, counters, scratch arrays and failure keys on the same stream.
 Each async operation captures its exact record. Comparing a string key alone would
@@ -405,20 +404,24 @@ survives that event. The retention distance handles short reversals.
   the scheduler, even on abort. `show`, `remove`, `release` and `wake` must be
   synchronous, nonthrowing and non-reentrant. A contract violation stops admission,
   attempts remaining cleanups and reports the first error to the host.
-- Start a deadline at each invocation of `prepare` or `stage`. Expire it after
-  `timeoutMs` on the host clock, including time awaiting uploads. An on-demand
-  host needs a wake at the next deadline. Invalidate before signalling abort.
-  On a source timeout immediately reject its queued upload promise. A stage
-  timeout affects only that placement.
-  Count a timed-out operation as failed. Ordinary loss of demand is cancellation.
-  An aborted promise still occupies its slot and reservation until it settles.
-  An adapter that ignores abort forever can stall progress and shutdown. Never
-  replace an unresolved promise with new uncharged work.
+- The adapter owns timeouts because it knows when work actually starts. Set
+  a deadline per active operation, such as a range read from dispatch through
+  body completion. Clear its timer on settlement. Do not time the entire
+  `prepare` or `stage` callback. Time spent waiting for a transport slot, an
+  upload allowance or the next batch build slot never consumes a deadline.
+  A sibling already doing I/O keeps its own deadline during that wait.
+- On timeout abort the affected operation, cancel dependent waits and unwind
+  partial work before rejecting. Wake the host on settlement, even if the
+  camera is idle. Preserve the loader's retry rules. Only a final failure
+  suppresses the source or placement. Ordinary loss of demand is cancellation.
+  Every wait must respond to abort without another tick, including on disposal.
+  Hold slots and reservations until settlement. An adapter that ignores abort
+  can stall shutdown.
 - Suppress a failed source for its current demand and a failed stage for its key.
   Remove failure markers when demand ends, or clear them on `retryBlockLoads`
   and request a tick. Keep only markers for current candidates. A late failure
   from a cancelled ticket cannot suppress a new visit. No automatic retry loop.
-- On disposal, close admission immediately, clear timers, invalidate every
+- On disposal, close admission immediately, invalidate every
   ticket and reject **every** queued upload promise before clearing the queue.
   Signal abort and run cleanup even without another frame. Return the
   same completion promise on repeated disposal. It settles after all scheduler
@@ -641,7 +644,7 @@ when implementing the corresponding module.
 | `tests/lite/unit/block-streaming/window.test.ts` | Compare ranked keys to brute force at negative coordinates, exact edges, diagonal misses, stationary views, reversals, jumps and gaps. Permute view order, share keys, remove a view, overflow the candidate cap and reject inconsistent descriptors before mutation. |
 | `tests/lite/unit/block-streaming/budget.test.ts` | Replay the 22 MiB example and account for HTTP 200 on a late range request. Cancel before and after staging. Test zero costs, oversized first item, safe integer overflow and release of the last copy. Assert the charge equation and all caps after every transition over a long synthetic trip. |
 | `tests/lite/unit/block-streaming/stream.test.ts` | Transfer the only reservation, churn 10,000 users on a stalled preparation, resolve two stages out of order, cancel one then both, re-enter during drain, return late success, reject after abort, time out and explicitly retry. Check one preparation per generation, no stale publication, exact cleanup order and zero references after repeated disposal. |
-| `tests/lite/unit/block-streaming/pacing.test.ts` | Exercise threshold boundaries, clamped horizons, partial timing samples, pause and recovery, timeout and disposal with pending uploads and no next tick, post-disposal upload rejection, oversized progress, a visible request behind speculative work and an on-demand host with no camera motion. |
+| `tests/lite/unit/block-streaming/pacing.test.ts` | Exercise threshold boundaries, clamped horizons, partial timing samples, pause and recovery, active I/O timeout and disposal with pending uploads and no next tick, post-disposal upload rejection, oversized progress, a visible request behind speculative work and an on-demand host with no camera motion. |
 | `tests/lite/integration/block-streaming/` | Stage multiple bindings in two registered scenes. Fail the second binding, fail a deferred build at render, skip submission and attempt a second update, drain after the final submission, lose the device and unload during a build. Simulate selection overflow after confirmation and move a warm instance into view. Verify fallback, scene membership, final retirement and no premature asset disposal. Repeat at ±2³³ world units. |
 | `tests/lite/build/block-streaming-tree-shaking.test.ts` | Bundle no streaming, scheduler alone and an adapter. Verify absent scheduler bytes when unused, no implicit MeshLoD or codec imports and root-only declarations. Include public API, lazy import cycle and handedness guards. |
 
@@ -655,6 +658,10 @@ Add focused regression cases before enabling the adapter.
 - Stage eight new pairs across two scenes alongside four ready 8 MiB uploads.
   Verify both per-update limits, reuse of existing batches, continued drawing
   of fallback coverage and complete rollback on cancellation between updates.
+  At 30 Hz with one new batch per update, eight builds span at least 233 ms.
+  A 200 ms operation timeout must allow this. Also wait over 200 ms for a
+  transport slot and an upload allowance. Verify that a stalled active read
+  still times out while a sibling waits, and disposal leaves no live timers.
 - With one placement, stall fine-page bodies after headers across repeated
   evictions. Assert fixed transfer, byte and waiter bounds, available bootstrap
   capacity, no double release on late settlement and complete shutdown drainage.
