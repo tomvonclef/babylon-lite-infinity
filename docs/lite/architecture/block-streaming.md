@@ -94,7 +94,7 @@ export interface BlockOptions<T, S, P> {
     readonly maxSourcesLoading: number
     readonly maxPlacementsLoading: number
     readonly prepare: (block: BlockCandidate<T>, signal: AbortSignal,
-        upload: (bytes: number, submit: () => void) => Promise<void>) => Promise<S>
+        upload: (bytes: number, submit: () => void, cancel?: AbortSignal) => Promise<void>) => Promise<S>
     readonly stage: (block: BlockCandidate<T>, source: S, signal: AbortSignal) => Promise<P>
     readonly show: (placement: P) => void
     readonly remove: (placement: P) => void
@@ -410,11 +410,19 @@ survives that event. The retention distance handles short reversals.
   `prepare` or `stage` callback. Time spent waiting for a transport slot, an
   upload allowance or the next batch build slot never consumes a deadline.
   A sibling already doing I/O keeps its own deadline during that wait.
-- On timeout abort the affected operation, cancel dependent waits and unwind
-  partial work before rejecting. Wake the host on settlement, even if the
-  camera is idle. Preserve the loader's retry rules. Only a final failure
-  suppresses the source or placement. Ordinary loss of demand is cancellation.
-  Every wait must respond to abort without another tick, including on disposal.
+- Give each read attempt a separate deadline. If it expires before headers or
+  while reading the body, report a `TimeoutError` and leave the caller's signal
+  intact so the loader can retry. Reserve `AbortError` for caller cancellation.
+  A retryable attempt must leave sibling work intact.
+- If `prepare` overlaps reads and uploads, give that invocation its own
+  `AbortController`. Forward source cancellation to the group and pass
+  `group.signal` to sibling reads and `upload(bytes, submit, group.signal)`.
+  On final failure, call `group.abort(error)` **before** awaiting siblings.
+  Drain them, unwind partial resources and reject with the original error.
+  Wake the host on settlement. Only a final failure suppresses the source or
+  placement. Remove any forwarding listener when preparation settles. A
+  departing placement cannot abort the group while other users remain.
+- Every wait must respond to abort without another tick, including on disposal.
   Hold slots and reservations until settlement. An adapter that ignores abort
   can stall shutdown.
 - Suppress a failed source for its current demand and a failed stage for its key.
@@ -460,11 +468,18 @@ When a visible request is waiting, stop launching lower priorities in that pool.
   warm start per pool. Retention alone never triggers a new preparation. With
   a single slot, allow background work when no visible work waits. The next
   visible request may have to wait for settlement.
-- `prepare` must await each upload. At enqueue reject a second outstanding item,
-  invalid byte counts and any closed, aborted, settled or obsolete source ticket
-  immediately. This includes a decoder that finishes after disposal, when no
-  frame can ever drain its request. Check the ticket again before submission.
-  Drain in current priority order on update. Start with 8 MiB per update in
+- `prepare` must await each upload. Reject invalid byte counts, a second pending
+  upload or an already aborted `cancel` signal immediately. Reject closed,
+  aborted, settled or obsolete source tickets even if decoding finishes after
+  disposal. Serial loaders can omit `cancel`. Source cancellation still applies.
+- When `cancel` is supplied, attach one abort listener to the pending upload.
+  On abort, if the source still holds that exact item, clear its slot and reject
+  the promise with `cancel.reason` immediately, even while rendering is paused.
+  Use the same cleanup on disposal and source cancellation. Remove the listener
+  on every exit. Before calling `submit`, recheck ownership and the source ticket,
+  then detach the item and listener. A later abort cannot undo a submission or
+  affect a replacement. No polling or extra frame is needed.
+- Drain in current priority order on update. Start with 8 MiB per update in
   normal mode and 2 MiB in limited mode. Allow one oversized first item for
   progress, then stop. Otherwise stop before the first item that would exceed
   the remaining allowance. Leave it queued and request another frame. Split
@@ -490,7 +505,8 @@ V-flips. Bake the correct orientation at export and use a compatible upload path
 A standard KTX2 texture requiring `invertY` cannot be used directly.
 
 1. In `prepare`, load the source's primitives with `loadMeshLoD`, forwarding the
-   source signal and explicit capacities. Match each primitive to its supported
+   group signal for parallel loads or the source signal for serial loads, plus
+   explicit capacities. Match each primitive to its supported
    material. Reuse the material object for equivalent bindings. Keep texture
    ownership with the source. Limit parallel requests **inside** the adapter too.
    If one primitive fails, cancel and drain its siblings before rejecting.
@@ -662,6 +678,12 @@ Add focused regression cases before enabling the adapter.
   A 200 ms operation timeout must allow this. Also wait over 200 ms for a
   transport slot and an upload allowance. Verify that a stalled active read
   still times out while a sibling waits, and disposal leaves no live timers.
+- Queue an upload and stall a sibling read in the same preparation. Pause
+  updates without disposing the stream. Test timeouts before headers and during
+  the body. A retry keeps the upload pending. Final failure must reject it and
+  finish cleanup without a tick. Assert zero submissions, listeners and retained
+  reservations after settlement. Also test pre-abort, disposal racing abort,
+  and a late abort after submission with a replacement already queued.
 - With one placement, stall fine-page bodies after headers across repeated
   evictions. Assert fixed transfer, byte and waiter bounds, available bootstrap
   capacity, no double release on late settlement and complete shutdown drainage.

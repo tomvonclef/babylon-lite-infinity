@@ -45,7 +45,7 @@ pnpm test:build tests/lite/build/mesh-lod-tree-shaking.test.ts tests/lite/build/
 
 The [Knox3D preview](https://github.com/tomvonclef/knox3d/tree/main/experiments/block-streaming) supplies the moving window, predictive loading, shared downloads and textures, city budget, terrain fallback and performance counters. Applications using the fork choose their own policies.
 
-The [proposed block streaming architecture](docs/lite/architecture/block-streaming.md) describes a moving window, shared asset loads and a budget across blocks. It proposes queuing downloads under load and limiting new batch builds and upload bytes per frame. Waiting for these limits does not count against operation timeouts. The first proposed MeshLoD integration uses an app’s existing continuous render loop. The scheduler is still a proposal. The example below uses the current API.
+The [proposed block streaming architecture](docs/lite/architecture/block-streaming.md) describes a moving window, shared asset loads and a budget across blocks. It proposes queuing downloads under load and limiting new batch builds and upload bytes per frame. Waiting for these limits does not count against operation timeouts. If a download ultimately fails, its related queued upload can be cancelled even while rendering is paused. The first proposed MeshLoD integration uses an app’s existing continuous render loop. The scheduler is still a proposal. The example below uses the current API.
 
 ## Prerequisites
 
