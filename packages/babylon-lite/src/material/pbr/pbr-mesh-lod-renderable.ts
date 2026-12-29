@@ -24,7 +24,7 @@ import { createEmptyUniformBuffer } from "../../resource/gpu-buffers.js";
 import { acquireGPUTexture } from "../../resource/gpu-texture-acquire.js";
 import { releaseTextureAllocation } from "../../resource/texture-allocation-release.js";
 import type { Camera } from "../../camera/camera.js";
-import { getCameraPosition, getViewProjectionMatrix } from "../../camera/camera.js";
+import { getViewProjectionMatrix } from "../../camera/camera.js";
 import type { EnvironmentTextures } from "../../loader-env/load-env.js";
 import type { Texture2D } from "../../texture/texture-2d.js";
 import { createSolidTexture2D } from "../../texture/solid-texture.js";
@@ -441,7 +441,7 @@ function updatePacketCpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet
             inst,
             new Uint32Array(inst.buffer),
             localInstance * (INSTANCE_STRIDE / 4),
-            selection.instance.worldMatrix,
+            selection.worldMatrix,
             selection.instance.visible,
             selection.instance._instanceId,
             selection.instance.screenSpaceError
@@ -458,11 +458,9 @@ function updatePacketCpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet
             // observational — packed into the reserved draw-vertex word.
             let debugAttr = 0;
             if (debugMode === 6) {
-                const camera = context._camera;
-                const position = camera ? getCameraPosition(camera) : null;
                 const margin =
-                    position && batch.material.doubleSided !== true
-                        ? meshLoDConeCullMargin(selection.instance.worldMatrix, [position.x, position.y, position.z], cluster.center, cluster.radius, cluster.normalCone)
+                    batch.material.doubleSided !== true
+                        ? meshLoDConeCullMargin(selection.worldMatrix, selection.cameraPos, cluster.center, cluster.radius, cluster.normalCone)
                         : Number.POSITIVE_INFINITY;
                 debugAttr = meshLoDConeDebugAttr(margin);
             } else if (debugMode !== 0) {
@@ -516,6 +514,7 @@ function buildGpuFrame(batch: MeshLoDSceneBatch, camera: Camera, context: DrawUp
     const v = camera.viewport;
     const aspect = (context.targetWidth / context.targetHeight) * (v ? v.width / v.height : 1);
     return {
+        worldOrigin: selectionCamera.worldOrigin,
         cameraPos: selectionCamera.position,
         verticalFov: selectionCamera.verticalFov,
         perspectivePixelScale: selectionCamera.perspectivePixelScale,

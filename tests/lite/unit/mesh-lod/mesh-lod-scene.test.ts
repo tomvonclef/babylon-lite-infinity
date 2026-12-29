@@ -534,12 +534,12 @@ describe("MeshLoD scene registry — material gate", () => {
         }
     );
 
-    it("rejects floating-origin engines before installing a scene batch", () => {
+    it("rejects floating origin without high-precision matrices before installing a scene batch", () => {
         const scene = fakeScene();
         scene.surface.engine.useFloatingOrigin = true;
         const instance = createMeshLoDInstance(fakeAsset(scene), createPbrMaterial());
         instance.position.set(1e7 + 2, 0, 0);
-        expect(() => addMeshLoDInstanceToScene(scene, instance)).toThrowError(expect.objectContaining({ code: "MLOD_INVALID_OPTION", actual: "useFloatingOrigin: true" }));
+        expect(() => addMeshLoDInstanceToScene(scene, instance)).toThrowError(expect.objectContaining({ code: "MLOD_INVALID_OPTION", actual: "useHighPrecisionMatrix: false" }));
         expect(scene._meshLoDRegistry).toBeUndefined();
         expect(scene._deferredBuilders).toHaveLength(0);
     });

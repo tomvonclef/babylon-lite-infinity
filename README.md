@@ -102,6 +102,12 @@ function unloadBlock() {
 }
 ```
 
+For long trips, create the engine with both `useHighPrecisionMatrix: true` and
+`useFloatingOrigin: true` before creating the camera and instances. Keep local
+vertices close to the block's own origin and place the instance at its absolute
+world position. CPU and GPU selection both use [eye-relative transforms](docs/lite/architecture/mesh-lod.md#floating-origin).
+The application can keep the same world coordinates through camera moves.
+
 The first instance of a new asset/material pair builds asynchronously.
 Continuous rendering picks it up automatically. The wait above covers the
 batch build while fine pages continue to stream. Build failures surface

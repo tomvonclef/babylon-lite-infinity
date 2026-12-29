@@ -7,6 +7,15 @@
  *  equivalence with the CPU oracle. The world matrix is column-major (WebGPU/WGSL
  *  order): columns 0-2 are the basis and column 3 (`m[12..14]`) is the translation. */
 
+import type { Vec3 } from "../math/types.js";
+
+/** Always subtract from the original high-precision matrix, never a packed copy. */
+export function writeMeshLoDTranslation(out: Float32Array | number[], base: number, world: ArrayLike<number>, origin?: Vec3): void {
+    out[base + 12] = Math.fround(world[12]! - (origin?.x ?? 0));
+    out[base + 13] = Math.fround(world[13]! - (origin?.y ?? 0));
+    out[base + 14] = Math.fround(world[14]! - (origin?.z ?? 0));
+}
+
 export const f32 = Math.fround;
 export const fadd = (a: number, b: number): number => f32(a + b);
 export const fsub = (a: number, b: number): number => f32(a - b);

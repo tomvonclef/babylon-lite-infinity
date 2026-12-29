@@ -181,6 +181,11 @@ Each has a paired parity scene (Lite `useFloatingOrigin` vs BJS `useLargeWorldRe
   Babylon.js's `scene.floatingOriginMode` + Havok plugin `floatingOriginWorldRadius`. Per-region
   gravity is supported via the optional `worldPosition` argument to `setPhysicsGravity` — scene 209.
 
+The fork also supports [MeshLoD](mesh-lod.md#floating-origin). The CPU
+selector and the packed instance records used for compute and drawing use
+the same eye-relative coordinates as ordinary meshes. The Node integration
+checks cover both selectors without a separate parity scene.
+
 ## Out of scope
 
 Three features are **degenerate in Babylon.js itself** under `useLargeWorldRendering`, so there

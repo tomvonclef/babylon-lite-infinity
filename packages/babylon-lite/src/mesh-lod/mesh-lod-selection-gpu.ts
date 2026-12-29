@@ -15,6 +15,7 @@
  *  - the instance transform buffer and per-instance/group prior-hysteresis bitset are
  *    per **batch** (`MeshLoDGpuInstanceState`), so instance state stays independent. */
 
+import type { Vec3 } from "../math/types.js";
 import { BU } from "../engine/gpu-flags.js";
 import type { EngineContext } from "../engine/engine.js";
 import { retireGpuResources, runGpuResourceCallbacks } from "../engine/gpu-resource-retirement.js";
@@ -27,6 +28,7 @@ import type { MeshLoDError } from "./mesh-lod-errors.js";
 import type { MeshLoDFrustumPlane } from "./mesh-lod-selection-math.js";
 import {
     extractFrustumPlanes,
+    writeMeshLoDTranslation,
     addMeshLoDPageBenefit,
     meshLoDPageBenefit,
     isSimilarityTransform,
@@ -803,6 +805,8 @@ export function disposeMeshLoDGpuAssetBuffers(buffers: MeshLoDGpuAssetBuffers): 
 /** Per-batch instance transform buffer and per-instance/group prior-hysteresis
  *  bitset. Both grow make-before-break as the batch's instance count rises. */
 export interface MeshLoDGpuInstanceState {
+    /** Absolute eye used for the most recent relative upload, scoped to this binding. */
+    worldOrigin?: Vec3;
     readonly groupCount: number;
     /** `u32` words of prior-state bitset per instance (`ceil(groupCount / 32)`). */
     readonly wordsPerInstance: number;
@@ -924,10 +928,13 @@ export function ensureMeshLoDInstanceCapacity(engine: EngineContext, state: Mesh
 
 /** Version-gate and upload changed instance records. Each instance occupies a stable
  *  slot equal to its index; a slot is re-packed only when its transform version,
- *  stable ID, or visibility changed since the last upload. Contiguous dirty slots are
+ *  stable ID, visibility, or error threshold changes. A camera-only shift refreshes
+ *  just the translation in scratch, preserving the normal matrix. Dirty slots are
  *  coalesced into one `writeBuffer`. Returns the active instance count. */
-export function uploadMeshLoDInstances(engine: EngineContext, state: MeshLoDGpuInstanceState, instances: readonly MeshLoDGpuInstanceInput[]): number {
+export function uploadMeshLoDInstances(engine: EngineContext, state: MeshLoDGpuInstanceState, instances: readonly MeshLoDGpuInstanceInput[], origin?: Vec3): number {
     ensureMeshLoDInstanceCapacity(engine, state, Math.max(instances.length, 1));
+    const last = state.worldOrigin;
+    const shifted = last?.x !== origin?.x || last?.y !== origin?.y || last?.z !== origin?.z;
     const changedMembership =
         state.instanceCount !== instances.length ||
         instances.some((instance, slot) => state.slotId[slot] !== instance._instanceId || state.slotSelectionVersion[slot] !== (instance._selectionVersion ?? 0));
@@ -977,6 +984,11 @@ export function uploadMeshLoDInstances(engine: EngineContext, state: MeshLoDGpuI
             state.slotId[i] = inst._instanceId;
             state.slotVisible[i] = visible;
             state.slotThreshold[i] = threshold;
+        }
+        if (shifted || (dirty && origin)) {
+            writeMeshLoDTranslation(f32, i * INSTANCE_WORDS, inst.worldMatrix, origin);
+        }
+        if (dirty || shifted) {
             if (runStart < 0) {
                 runStart = i;
             }
@@ -987,6 +999,7 @@ export function uploadMeshLoDInstances(engine: EngineContext, state: MeshLoDGpuI
     }
     flush(instances.length);
     state.slotId.fill(-1, instances.length);
+    state.worldOrigin = origin;
     state.instanceCount = instances.length;
     return instances.length;
 }
@@ -1528,6 +1541,7 @@ export function applyMeshLoDGpuReadback(
 /** Camera + selection inputs for one frame's GPU selection, produced by the scene from
  *  the active pass camera. */
 export interface MeshLoDGpuFrameParams {
+    readonly worldOrigin?: Vec3;
     readonly cameraPos: readonly [number, number, number];
     readonly verticalFov: number;
     readonly perspectivePixelScale?: number;
@@ -1795,7 +1809,7 @@ export function queueMeshLoDGpuSelection(
     const sourceFrame = queueMeshLoDFrame(runtime, batchState, "gpu", null);
     const advertised = runtime.gpu.pages.filter((page) => page.state === "gpu-resident").map((page) => page.id);
     holdMeshLoDPages(runtime, advertised, sourceFrame, false);
-    const instanceCount = uploadMeshLoDInstances(engine, instanceState, instances);
+    const instanceCount = uploadMeshLoDInstances(engine, instanceState, instances, frame.worldOrigin);
     syncMeshLoDPageState(engine, assetBuffers, runtime);
     // A newly uploaded fine page can change the cut on this frame. Every selected
     // cluster belongs to a resident page, so the resident sum across visible

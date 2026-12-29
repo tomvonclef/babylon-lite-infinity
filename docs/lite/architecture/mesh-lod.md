@@ -63,12 +63,6 @@ before scene mutation, draw allocation/texture acquisition, and uploads respecti
 `clearPbrLocalEnvironment(material)` removes the assignment and restores eligibility;
 enabling local cubemaps alone does not make otherwise supported materials invalid.
 
-MeshLoD v1 does not support engines created with `useFloatingOrigin: true`.
-Scene registration and material build reject that configuration with
-`MLOD_INVALID_OPTION` before installing a batch or allocating draw resources;
-binding and updates also enforce the gate. Both CPU and GPU selection require
-absolute world transforms and the ordinary, non-rebased camera matrices.
-
 ## 3. Public API
 
 Import from `babylon-lite` in the workspace or `@babylonjs/lite` with a
@@ -233,6 +227,32 @@ and per-instance error overrides are read during updates. The builder
 validates the supported PBR subset before constructing material-owned
 renderables. Ordinary source glTF meshes are unnecessary to render MeshLoD;
 the demo loads a GLB only to reuse its PBR materials and node transforms.
+
+### Floating origin
+
+Use `await createEngine(canvas, { useHighPrecisionMatrix: true, useFloatingOrigin: true })`
+before creating any nodes. The existing [large-world mode](35-large-world-rendering.md)
+keeps world matrices in float64. Vertices stay local to the block. Any precision
+already lost in a float32 input cannot be recovered. MeshLoD rejects a floating
+origin without high-precision matrices with `MLOD_INVALID_OPTION`.
+
+For each binding, `getMeshLoDSelectionCamera(camera, context)` uses the effective
+pass camera, matching `getViewProjectionMatrix`. With `camera._useFloatingOrigin`
+set, the absolute camera world translation is the frame's `worldOrigin` and the
+selector's eye is zero. Otherwise no offset applies and the eye stays absolute.
+For each axis i in 0..2 the relative translation is
+`float32(instance.worldMatrix[12+i] - worldOrigin[i])`, subtracting in JS numbers
+before rounding. Never change the live instance matrix. The CPU oracle uses
+the relative matrix for error, page demand, cone tests, debug and draw packing.
+The GPU path writes the same translation to instance words 12..14. Frustum
+planes come from the already rebased view-projection, so no shader, layout or
+asset format changes are needed.
+
+Each GPU binding caches its last uploaded origin by value. A changed origin
+refreshes translations even for static instances without recalculating their
+normals, changing their slot identity or clearing hysteresis. A stationary
+camera reuses the normal version gates. Switching back to an absolute view
+restores absolute translations.
 
 ### Dynamic registration
 
@@ -754,7 +774,9 @@ Bounded metadata mutations abort on any attempted checksum scan into an invalid
 span. Shared ordinary-PBR/MeshLoD texture tests cover both selection modes,
 target retirement, instance-buffer growth, and fenced, idempotent batch teardown.
 Registration/build gates cover public lightmap and dielectric-reflectance
-setters, plus translated-camera floating-origin configurations in both modes.
+setters and floating-origin configurations without high-precision matrices.
+Both selection modes cover sub-metre offsets at ±10 billion units, moving
+and switching cameras, absolute CPU transforms and eye-relative GPU uploads.
 Recovery tests drain the initial builder, remove the last instance, recover,
 and verify that reactivation rejects without changing registration in both
 selection modes. Live recovered batches retain their remove/re-add behavior.
