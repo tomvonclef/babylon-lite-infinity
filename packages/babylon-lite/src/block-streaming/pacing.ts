@@ -3,6 +3,8 @@ import type { BlockFrame } from "./types.js";
 export interface Pacing {
     limited: boolean;
     healthy: number;
+    remaining: number;
+    spareWrites: number;
 }
 export function sample(p: Pacing, frame: BlockFrame): void {
     const interval = (frame.intervalMs ?? 0) > 200 ? null : frame.intervalMs;
@@ -40,6 +42,7 @@ interface Owner {
     upload?: Upload;
     controller: AbortController;
     state: string;
+    visible?: boolean;
 }
 
 export function cancelUpload(owner: Owner, reason: unknown): void {
@@ -51,13 +54,23 @@ export function cancelUpload(owner: Owner, reason: unknown): void {
     }
 }
 
-export function enqueue(owner: Owner, bytes: number, submit: () => void, wake: () => void, signal?: AbortSignal): Promise<void> {
+export function enqueue(owner: Owner, pacing: Pacing, bytes: number, submit: () => void, wake: () => void, signal?: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
         signal?.throwIfAborted();
         if (owner.controller.signal.aborted || owner.state !== "preparing" || owner.upload || !Number.isSafeInteger(bytes) || bytes < 0) {
             reject(new Error("Invalid or expired block upload"));
             return;
         }
+        // Only a confirmed frame opens this gate. Charge before submitting, including on failure.
+        if (pacing.spareWrites && owner.visible && bytes <= pacing.remaining) {
+            pacing.spareWrites--;
+            pacing.remaining -= bytes;
+            submit();
+            resolve();
+            return;
+        }
+        // Later arrivals must not bypass a queued upload.
+        pacing.spareWrites = pacing.remaining = 0;
         const item: Upload = { bytes, submit, resolve, reject };
         owner.upload = item;
         if (signal) {
@@ -73,7 +86,7 @@ export function enqueue(owner: Owner, bytes: number, submit: () => void, wake: (
     });
 }
 
-export function drain(owners: Iterable<Owner>, limited: boolean): void {
+export function drain(owners: Iterable<Owner>, limited: boolean): number {
     const limit = (limited ? 2 : 8) * 1024 * 1024;
     let remaining = limit,
         first = true;
@@ -83,7 +96,7 @@ export function drain(owners: Iterable<Owner>, limited: boolean): void {
             continue;
         }
         if (!first && item.bytes > remaining) {
-            break;
+            return 0;
         }
         owner.upload = undefined;
         item.detach?.();
@@ -96,7 +109,8 @@ export function drain(owners: Iterable<Owner>, limited: boolean): void {
         first = false;
         remaining -= item.bytes;
         if (remaining <= 0) {
-            break;
+            return 0;
         }
     }
+    return remaining;
 }

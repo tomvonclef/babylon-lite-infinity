@@ -55,6 +55,8 @@ Import `createBlockStream`, `updateBlockStream`, `confirmBlockFrame`, `retryBloc
 3. Route optional texture writes through the upload callback. When loading in parallel, pass a group signal and abort it on final failure so queued uploads can settle even when rendering pauses.
 4. Await `disposeBlockStream` on shutdown. The adapter owns partial-load cleanup, network limits and deadlines, batch creation limits and GPU retirement.
 
+For lower latency on jumps, adapters that can submit writes between frames can opt into `useSpareUploadBudget`. After a healthy frame is confirmed, visible sources can use the remaining texture allowance immediately. The [pacing rules](docs/lite/architecture/block-streaming.md#7-frame-pacing) preserve the total byte cap and queued priority order.
+
 The [Knox3D preview](https://github.com/tomvonclef/knox3d/tree/main/experiments/block-streaming) provides city data, terrain fallback and measurements. The engine and its tests run independently of that application.
 
 ## Prerequisites

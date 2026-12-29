@@ -1,8 +1,101 @@
 import { it, expect, vi } from "vitest";
 import { getEventListeners } from "node:events";
-import { fixture, tile, view } from "./fixture.js";
-import { disposeBlockStream } from "../../../../packages/babylon-lite/src/block-streaming/stream.js";
+import { deferred, fixture, tile, view } from "./fixture.js";
+import { confirmBlockFrame, disposeBlockStream, updateBlockStream } from "../../../../packages/babylon-lite/src/block-streaming/stream.js";
 
+function controlledUploads(useSpareUploadBudget = true) {
+    const submits: string[] = [];
+    const finish = deferred<string>();
+    const send = new Map<string, (bytes: number, cancel?: AbortSignal) => Promise<void>>();
+    const f = fixture({
+        useSpareUploadBudget,
+        prepare: (b, _, upload) => {
+            send.set(b.key, (bytes, cancel) => upload(bytes, () => submits.push(b.key), cancel));
+            return finish.promise;
+        },
+    });
+    return {
+        ...f,
+        submits,
+        send,
+        async close() {
+            finish.resolve("ready");
+            await disposeBlockStream(f.stream);
+        },
+    };
+}
+it("shares remaining bytes across visible sources and never bypasses a queued upload", async () => {
+    const { tick, send, submits, close } = controlledUploads();
+    const list = [tile("a"), tile("b"), tile("c")];
+    const mib = 1024 * 1024;
+    tick(list);
+    await send.get("a")!(6 * mib);
+    const large = send.get("b")!(3 * mib),
+        small = send.get("c")!(1);
+    expect(submits).toEqual(["a"]);
+    tick(list);
+    await Promise.all([large, small]);
+    await send.get("b")!(5 * mib - 1);
+    const next = send.get("a")!(1);
+    expect(submits).toEqual(["a", "b", "c", "b"]);
+    tick(list);
+    await next;
+    await close();
+});
+it("caps between-frame writes and rejects cancellations before submission", async () => {
+    const { tick, send, submits, close } = controlledUploads();
+    const list = [tile("a")];
+    tick(list);
+    const write = send.get("a")!;
+    await expect(write(1, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+    for (let i = 0; i < 8; i++) {
+        await write(1);
+    }
+    const ninth = write(1);
+    expect(submits).toHaveLength(8);
+    tick(list);
+    await ninth;
+    await close();
+    await expect(write(1)).rejects.toThrow();
+});
+it("queues offscreen, limited, unconfirmed and default-mode uploads", async () => {
+    for (const mode of ["offscreen", "limited", "unconfirmed", "default"]) {
+        const { tick, send, submits, stream, close } = controlledUploads(mode !== "default");
+        const list = [tile("a", mode === "offscreen" ? 1 : 0)];
+        tick(list, [view()], mode === "limited" ? 25 : 16);
+        if (mode === "unconfirmed") {
+            updateBlockStream(stream, [view()], { nowMs: 32, intervalMs: 16, renderMs: 4 });
+        }
+        const queued = send.get("a")!(1);
+        expect(submits).toEqual([]);
+        confirmBlockFrame(stream);
+        tick(list);
+        await queued;
+        expect(submits).toEqual(["a"]);
+        await close();
+    }
+});
+
+it("keeps the gate closed behind an upload queued synchronously during preparation", async () => {
+    const submitted: string[] = [];
+    const list = [tile("a"), tile("b")];
+    const { tick, stream } = fixture({
+        useSpareUploadBudget: true,
+        prepare: async (block, _, upload) => {
+            if (block.key === "b") {
+                await Promise.resolve();
+            }
+            await upload(1, () => submitted.push(block.key));
+            return block.source;
+        },
+    });
+    tick(list);
+    await Promise.resolve();
+    expect(submitted).toEqual([]);
+    tick(list);
+    expect(submitted).toEqual(["a", "b"]);
+    await disposeBlockStream(stream);
+});
 it("rejects a sibling upload after final timeout with no next frame", async () => {
     const group = new AbortController(),
         submit = vi.fn(),

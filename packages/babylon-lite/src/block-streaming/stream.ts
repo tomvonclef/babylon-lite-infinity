@@ -11,6 +11,7 @@ interface Source<S> extends Capacity {
     attached: number;
     value?: S;
     upload?: Upload;
+    visible?: boolean;
 }
 interface Placement<T, S, P> {
     block: BlockCandidate<T>;
@@ -69,7 +70,7 @@ export function createBlockStream<T, S, P>(engine: EngineContext, options: Block
         _history: new Map(),
         _failedKeys: new Set(),
         _failedSources: new Set(),
-        _pacing: { limited: false, healthy: 0 },
+        _pacing: { limited: false, healthy: 0, remaining: 0, spareWrites: 0 },
         _pending: false,
         _updating: false,
         _waking: false,
@@ -183,7 +184,7 @@ function drop<T, S, P>(s: BlockStream<T, S, P>, p: Placement<T, S, P>, replaceme
 async function prepare<T, S, P>(s: BlockStream<T, S, P>, block: BlockCandidate<T>, a: Source<S>): Promise<void> {
     a.state = "preparing";
     try {
-        a.value = await s._options.prepare(block, a.controller.signal, (bytes, submit, signal) => enqueue(a, bytes, submit, () => wake(s), signal));
+        a.value = await s._options.prepare(block, a.controller.signal, (bytes, submit, signal) => enqueue(a, s._pacing, bytes, submit, () => wake(s), signal));
         a.state = "ready";
     } catch (error) {
         a.state = "reserved";
@@ -298,6 +299,9 @@ function reconcile<T, S, P>(s: BlockStream<T, S, P>): void {
             s._placements.set(key, p);
         }
         a = p.source;
+        if (o.useSpareUploadBudget) {
+            a.visible = first.get(source)?.tier === 0;
+        }
         if (a.upload) {
             uploads.add(a);
         }
@@ -320,7 +324,7 @@ function reconcile<T, S, P>(s: BlockStream<T, S, P>): void {
             p.state = "provisional";
         }
     }
-    drain(uploads, s._pacing.limited);
+    s._pacing.remaining = drain(uploads, s._pacing.limited);
     for (const a of uploads) {
         if (a.upload) {
             wake(s);
@@ -354,6 +358,7 @@ export function updateBlockStream<T, S, P>(s: BlockStream<T, S, P>, views: reado
             s._failedKeys = keys;
             s._failedSources = sources;
         }
+        s._pacing.spareWrites = 0;
         sample(s._pacing, frame);
         s._pending = true;
         reconcile(s);
@@ -373,6 +378,9 @@ export function confirmBlockFrame<T, S, P>(s: BlockStream<T, S, P>): void {
     }
     check(!s._updating, "reentry");
     s._pending = false;
+    if (s._options.useSpareUploadBudget && !s._pacing.limited && s._pacing.remaining && !s._counts.queuedUploads) {
+        s._pacing.spareWrites = 8;
+    }
     let changed = false;
     for (const p of s._placements.values()) {
         if (p.state === "provisional") {

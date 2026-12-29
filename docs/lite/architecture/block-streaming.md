@@ -93,6 +93,7 @@ export interface BlockOptions<T, S, P> {
     readonly maxPredictions: number
     readonly maxSourcesLoading: number
     readonly maxPlacementsLoading: number
+    readonly useSpareUploadBudget?: boolean
     readonly prepare: (block: BlockCandidate<T>, signal: AbortSignal,
         upload: (bytes: number, submit: () => void, cancel?: AbortSignal) => Promise<void>) => Promise<S>
     readonly stage: (block: BlockCandidate<T>, source: S, signal: AbortSignal) => Promise<P>
@@ -489,6 +490,15 @@ When a visible request is waiting, stop launching lower priorities in that pool.
   Waiting for GPU completion inside this callback would block the next frame.
   This gate only paces work explicitly routed through it. MeshLoD's own page
   uploads, stage builds and driver work remain separate.
+- Hosts that allow texture writes outside the update callback can opt into
+  `useSpareUploadBudget`. After confirmation on a healthy frame, a visible
+  source may submit synchronously when its upload becomes ready. Use only the
+  bytes left by the ordered drain, with at most eight additional submissions
+  shared across sources. Never grant a second oversized item. The first
+  upload that needs to queue closes this allowance until the next confirmed
+  frame. A pending frame, a slow frame or a queued item keeps the gate closed.
+  Check source ownership and cancellation before taking bytes. A failed
+  submission consumes its allowance. The default remains update-only.
 - Keep the current pinned-page decoding option (`yieldAfterMs: 4` in the preview
   profile) and integrity checks. A single page can exceed the slice. Defer worker
   transfer, new GPU instrumentation and decoder changes until traces attribute

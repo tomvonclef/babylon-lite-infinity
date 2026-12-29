@@ -34,6 +34,8 @@ export interface BlockOptions<T, S, P> {
     readonly maxPredictions: number;
     readonly maxSourcesLoading: number;
     readonly maxPlacementsLoading: number;
+    /** Allow synchronous submission by visible sources between confirmation and the next update, within the remaining frame budget. */
+    readonly useSpareUploadBudget?: boolean;
     /** Prepare one shared source. Pass a group signal to cancel uploads on sibling failure. */
     readonly prepare: (block: BlockCandidate<T>, signal: AbortSignal, upload: (bytes: number, submit: () => void, cancel?: AbortSignal) => Promise<void>) => Promise<S>;
     /** Attach hidden bindings. Roll back partial additions before rejecting. */
