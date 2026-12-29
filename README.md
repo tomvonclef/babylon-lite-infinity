@@ -43,7 +43,7 @@ pnpm test:integration tests/lite/integration/mesh-lod
 pnpm test:build tests/lite/build/mesh-lod-tree-shaking.test.ts tests/lite/build/public-api-types.test.ts tests/lite/build/lazy-import-cycles.test.ts
 ```
 
-The [Knox3D preview](https://github.com/tomvonclef/knox3d/tree/codex/babylon-block-streaming/experiments/block-streaming) supplies the moving window, predictive loading, shared downloads and textures, city budget, terrain fallback and performance counters. Applications using the fork choose their own policies.
+The [Knox3D preview](https://github.com/tomvonclef/knox3d/tree/main/experiments/block-streaming) supplies the moving window, predictive loading, shared downloads and textures, city budget, terrain fallback and performance counters. Applications using the fork choose their own policies.
 
 The [proposed block streaming architecture](docs/lite/architecture/block-streaming.md) describes how Infinity could manage a moving window, share asset loads and enforce a budget across blocks. The scheduler and its API are still proposals. The example below uses the current API.
 
@@ -175,13 +175,13 @@ assets. Other models are not bundled with this demo.
 ### Test in Knox3D
 
 Build this fork with `pnpm build:lib`. In the Knox3D streaming checkout, follow the
-[preview setup](https://github.com/tomvonclef/knox3d/blob/codex/babylon-block-streaming/docs/exporting.md#try-the-moving-block-window).
+[preview setup](https://github.com/tomvonclef/knox3d/blob/main/docs/exporting.md#try-the-moving-block-window).
 Rebuild the preview bundle with `npm run prepare:infinity -- ../babylon-lite-infinity`
 after each library build, then run `npm run dev:stream` and select **Infinity · LoD**.
 
 From a second terminal in Knox3D, use `npm run bench:stream -- --mode=city --trace`
 to save a rolling Chromium trace. See the
-[trace guide](https://github.com/tomvonclef/knox3d/blob/codex/babylon-block-streaming/docs/exporting.md#trace-a-long-frame-in-chromium)
+[trace guide](https://github.com/tomvonclef/knox3d/blob/main/docs/exporting.md#trace-a-long-frame-in-chromium)
 for stress tests, CPU slowdown and interpreting the frame and loading reports.
 
 ## Available Scripts
