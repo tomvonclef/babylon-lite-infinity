@@ -548,6 +548,27 @@ describe("MeshLoD GPU streaming — demand readback + adaptive draw growth", () 
         expect(state.drawVertexBuffer).not.toBe(priorBuffer);
     });
 
+    it("skips hidden batches and ignores readback from before a visibility gap", async () => {
+        harness = await setup({ instanceCount: 2, visibleCount: 1 });
+        const { instances, encoder, runtime } = harness;
+        expect(harness.flush().indirectDraws).toHaveLength(1);
+        const state = harness.batchState();
+        const priorFrame = runtime.frameIndex;
+        const control = syntheticControl(state, 0, 2048, { count: 1, visible: 1, triangles: 1, fallback: 0 });
+        const passes = encoder.computePasses.length;
+        instances[0]!.visible = false;
+        expect(harness.flush().indirectDraws).toHaveLength(0);
+        expect(encoder.computePasses).toHaveLength(passes);
+        expect(runtime._frameSnapshots.size).toBe(0);
+        instances[1]!.visible = true;
+        expect(harness.flush().indirectDraws).toHaveLength(1);
+        expect(encoder.computePasses.length).toBeGreaterThan(passes);
+        applyMeshLoDGpuReadback(runtime, state, control, runtime.gpu.pages.length, runtime.generation, priorFrame);
+        expect(runtime.diagnostics.renderedTriangleCount).toBe(0);
+        applyMeshLoDGpuReadback(runtime, state, control, runtime.gpu.pages.length, runtime.generation);
+        expect(runtime.diagnostics.renderedTriangleCount).toBe(1);
+    });
+
     it("caps an oversized resident envelope without rejecting a small selected cut or hidden instances", async () => {
         const limitBytes = 128 * 1024 * 1024;
         harness = await setup({ limitBytes, instanceCount: 20, visibleCount: 1 });

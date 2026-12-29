@@ -847,7 +847,8 @@ export function queueMeshLoDFrame(
         mode,
         demand: combined ? [...combined] : existing?.mode === mode ? existing.demand : [],
         stats: stats ?? (existing?.mode === mode ? existing.stats : undefined),
-        lastReadbackFrame: mode === "gpu" && demand !== null ? frame : existing?.mode === mode ? existing.lastReadbackFrame : 0,
+        // A fresh GPU snapshot must not accept maps still in flight from before a visibility gap.
+        lastReadbackFrame: mode === "gpu" ? (demand === null && existing?.mode === mode ? existing.lastReadbackFrame : frame) : 0,
     });
     coordinator.pending.add(runtime);
     coordinator.tracked.add(runtime);

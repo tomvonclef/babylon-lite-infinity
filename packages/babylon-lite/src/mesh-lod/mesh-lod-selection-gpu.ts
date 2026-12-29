@@ -1804,6 +1804,11 @@ export function queueMeshLoDGpuSelection(
         uploadMeshLoDInstances(engine, instanceState, instances);
         return null;
     }
+    // A hidden producer expires on submission just like an empty batch.
+    // Keep its buffers and slot history for when the instances return.
+    if (!instances.some((instance) => instance.visible)) {
+        return null;
+    }
     const pipelines = getMeshLoDSelectionPipelines(engine);
     const assetBuffers = getMeshLoDGpuAssetBuffers(engine, runtime);
     const sourceFrame = queueMeshLoDFrame(runtime, batchState, "gpu", null);

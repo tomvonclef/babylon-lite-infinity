@@ -294,7 +294,13 @@ groups, maximum selected/unmet error, page demand and residency, downloaded
 bytes, cache use, and selection mode. A submitted frame with no remaining
 selection for a previously drawn asset clears its triangle and meshlet
 counts, even if the last instance left during that frame. An empty GPU
-batch contributes no snapshot. An active batch awaiting GPU readback keeps
+batch contributes no snapshot. A GPU batch with all instance visibility flags
+off likewise skips selection, expansion, readback and drawing. Its cached
+buffers and hysteresis are available for reuse. The next visible submission
+starts a fresh snapshot whose first frame is the earliest acceptable GPU
+readback, so late results from before the gap cannot revive stale demand.
+A partially visible batch still uses its original slots and selection passes.
+An active batch awaiting GPU readback keeps
 its previous selection. An abort restores and keeps tracking the prior
 snapshots until a successful submission. With no previous snapshot to
 restore, an abort clears the provisional CPU draw counts immediately
@@ -792,7 +798,7 @@ actual CPU/GPU selection, expansion, and indirect rasterization with opposite
 determinant signs in one batch, repeated runtime sign changes, front/back views,
 cone rejection enabled/disabled, and lit double-sided front-facing correction.
 Float readbacks require both exteriors to render and both backfaces to retain
-the appropriate culling/lighting; every nonempty batch remains one indirect draw.
+the appropriate culling/lighting; each batch with visible instances keeps one indirect draw.
 Stencil writer/tester regressions explicitly enable ordinary material stencil
 and require `MLOD_UNSUPPORTED_MATERIAL` at registration, deferred build, and
 dirty updates in both selection modes, without scene mutation or GPU allocation/
