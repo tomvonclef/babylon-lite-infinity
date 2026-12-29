@@ -1,10 +1,17 @@
-# Welcome to Babylon Lite
+# Welcome to Babylon-Lite-Infinity
 
-Babylon Lite is the engine we've always dreamed of building — a 3D engine started from a blank page, with no legacy to carry, built directly on top of modern GPU APIs and a modern toolchain.
+[**Babylon-Lite-Infinity**](https://github.com/tomvonclef/babylon-lite-infinity) is a WebGPU-first fork of
+[Babylon Lite](https://github.com/BabylonJS/Babylon-Lite). It explores how to move through a large world
+such as Knox3D while keeping only the active blocks in memory.
 
-It is a **WebGPU-exclusive, tree-shakable, data-oriented renderer**, engineered for an unprecedentedly small bundle size and high performance — while producing output that is **pixel-for-pixel identical to the beautiful rendering you've come to expect from Babylon.js**.
+The fork extends MeshLoD registration so an application can add new assets and materials to a running
+scene. Each asset streams finer geometry within its own page budget. The application chooses blocks,
+shares assets across them, and releases assets after their last use. Bounding memory across the entire
+world remains an application responsibility.
 
-> **Babylon Lite is not a replacement for Babylon.js.** The two engines move forward side by side, as one family. They simply optimize for different things — so you can pick the right tool for the job.
+Start with the [local build](01-getting-started.md#1-install) and the
+[block streaming example](../../README.md#streaming-a-block). The engine comparisons below describe
+upstream Babylon Lite. They do not measure this fork or its behavior during block streaming.
 
 ---
 
@@ -32,17 +39,15 @@ Babylon Lite is a ground-up rethink of a 3D engine for the modern web. A few ide
 
 ### Visually compatible — pixel-perfect with Babylon.js
 
-This is the part we are most proud of. **Given the same scene setup, Babylon Lite and Babylon.js render the same pixels.**
-
-We don't copy Babylon.js code — we understand the math and write the minimum code that reproduces the exact same image. Every parity scene is validated against a Babylon.js golden reference with an automated pixel-diff in CI: each scene renders in both engines, and we compute the **mean absolute difference (MAD)** per color channel (0–255 scale) against an immutable Babylon.js screenshot. The median across our suite is a MAD of **0.05** — effectively indistinguishable — and the threshold is enforced on every change, not eyeballed once.
-
-That means you get **Babylon.js-quality visuals with Lite's footprint and speed**.
+Babylon Lite targets the same visual output as Babylon.js. The parity harness compares a rendered
+scene with a saved Babylon.js reference using the mean absolute difference (MAD) per color channel
+on a 0–255 scale. Each scene has its own threshold.
 
 ---
 
 ## The numbers
 
-Measured live across our full parity test suite (100+ scenes), comparing the exact same scene built in each engine.
+Upstream Babylon Lite reported these comparisons across its parity suite of 100+ scenes.
 
 | Metric                       | Babylon Lite vs Babylon.js                                                                       |
 | ---------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -186,7 +191,7 @@ Babylon.js remains the right default for most projects today. Babylon Lite is th
 A few honest notes so you can plan with confidence:
 
 - **WebGPU only.** Lite runs anywhere WebGPU is available — Chrome and Edge 113+, and recent Firefox and Safari. There is no WebGL fallback, by design.
-- **The API is young and may evolve.** Lite is fully open source and usable today. We'd love early adopters, with the caveat that some APIs can still change before we stabilize.
+- **The API is young and may evolve.** Both upstream Lite and the fork are under active development.
 - **Backward compatibility is not a first-class goal.** That is the deliberate trade that buys Lite its size and speed. Lite is intentionally narrower and more opinionated than Babylon.js.
 - **One scene, one engine.** They are separate engines, so a given scene is built with one or the other. But because the APIs share the same shape — and assets like glTF, `.env`, and textures carry straight across — choosing the engine that fits a project is low-risk.
 
@@ -197,29 +202,17 @@ A few honest notes so you can plan with confidence:
 **Which browsers does it run on?**
 Babylon Lite is WebGPU-only, so it runs anywhere WebGPU is available: Chrome and Edge 113+, and recent Firefox and Safari. There is no WebGL fallback by design.
 
-**Will Babylon.js features come to Lite?**
-Yes — bringing Lite up toward Babylon.js feature parity is our top priority. Features land as isolated, tree-shakable modules, so the engine grows without bloating your bundle. See the **[Feature Comparison](02-feature-comparison.md)** for exactly what's covered today, what's partial, and what's still missing.
+**Which features does the fork focus on?**
+Runtime block loading, shared MeshLoD assets and resource cleanup. The [Feature Comparison](02-feature-comparison.md) describes the broader Babylon Lite API.
 
 **Can I mix Babylon.js and Babylon Lite in one project?**
 A given scene is built with one engine or the other. Because the APIs are similar in shape, the concepts and assets (glTF, `.env`, textures) carry straight across when you choose which engine fits a project.
 
 **Is it production-ready? Is the API stable?**
-Lite is young and the API may still evolve as we close the feature gap. It is fully open source and usable today — we'd love early adopters, with the caveat that some APIs can change before we stabilize.
+Babylon-Lite-Infinity is experimental. Pin the revision you test and validate your application's loading, unloading and memory use.
 
 **Does pixel-perfect mean exactly identical?**
-It means **visually indistinguishable**, enforced by an automated per-scene MAD threshold in CI. The goal is Babylon.js-quality output you can't tell apart by eye.
-
----
-
-## What's next
-
-This is just the beginning. On the roadmap:
-
-- **Feature parity with Babylon.js** — closing the gap so more scenes can be built in Lite without compromise.
-- **A Lite Viewer** — a drop-in, ultra-light viewer for showcasing models and scenes with the smallest possible footprint.
-- **A Lite Sandbox** — drag-and-drop model inspection, reimagined for Lite. (The **[Lite Playground](https://liteplayground.babylonjs.com)** is already live — try Lite in your browser today.)
-
-And just as importantly: we want to **hear from you** — what's missing, what you'd need before reaching for Lite, and where it should go next. Your feedback will directly shape the roadmap.
+The parity tests allow small differences within each scene's MAD threshold.
 
 ---
 
@@ -233,6 +226,4 @@ And just as importantly: we want to **hear from you** — what's missing, what y
 - 🧪 **[Headless (Null Engine)](05-headless-null-engine.md)** — run Lite without a GPU for server-side physics and deterministic simulation.
 - 🔍 **[Inspector Lite](08-inspector.md)** — inspect scenes and debug your running Lite application.
 - 🫱 **[Right-Handed Coordinate System](07-right-handed-system.md)** — compile Lite right-handed, like Babylon.js's `useRightHandedSystem`, at zero cost.
-- 🌐 **[github.com/BabylonJS/Babylon-Lite](https://github.com/BabylonJS/Babylon-Lite)** — explore the code, browse the scene gallery, and follow along with development.
-
-Star the repo, open an issue, and tell us what you'd want before reaching for Lite. **Two engines, one family, moving forward together** — pick the one that fits your project, and switch between them knowing the pixels won't change. 💙
+- 🌐 **[Babylon-Lite-Infinity](https://github.com/tomvonclef/babylon-lite-infinity)** — explore the fork and [review proposed changes](https://github.com/tomvonclef/babylon-lite-infinity/pulls).

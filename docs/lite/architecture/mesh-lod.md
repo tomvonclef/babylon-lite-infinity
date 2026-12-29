@@ -14,6 +14,20 @@ as needed, and submits one indirect draw per asset/material batch. This does
 not replace the ordinary glTF loader or require MeshLoD code in scenes that
 do not import the feature.
 
+### Streaming blocks in Babylon-Lite-Infinity
+
+A city block is an application-defined group of instances. For example, two
+neighboring Knox3D blocks could share a streetlight asset. Removing the first
+block removes its instances while the second still draws from the same pages.
+The application decides which blocks to keep and when to dispose of an asset
+after its final use. See [dynamic registration](#dynamic-registration).
+
+The GPU arena capacity, effective residency budget, and CPU page cache limit
+apply **per asset**. Lowering the budget can evict fine pages while the arena
+allocation stays the same. To bound memory across the world, the application
+must also limit how many assets it retains and account for textures and other
+resources outside these page caches.
+
 ## 2. Supported materials
 
 The material-owned renderer supports opaque PBR metallic-roughness (including
@@ -57,7 +71,8 @@ absolute world transforms and the ordinary, non-rebased camera matrices.
 
 ## 3. Public API
 
-All exports come from the root `@babylonjs/lite` entry point. An asset owns
+Import from `babylon-lite` in the workspace or `@babylonjs/lite` with a
+[local build of the fork](../../../README.md#getting-started). An asset owns
 immutable `metadata`, live `diagnostics`, and shared runtime resources, but
 no scene reference. An instance is plain `SceneNode` state referencing that
 asset and its `PbrMaterialProps`; a scene owns registration and cleanup.
@@ -100,9 +115,10 @@ Each batch owns one opaque renderable. Neither the asset nor an instance
 points back at a scene; the PBR MeshLoD module owns its shader, pipeline,
 bind group, and render packet. The generic frame graph only handles the
 feature through normal renderables and the opt-in draw-update batch seam.
-New asset/material batches must be added before scene registration; adding
-instances to an existing batch afterward is supported and grows its CPU/GPU
-instance capacity before drawing.
+Both new and existing asset/material pairs can join a registered scene.
+Adding to a live batch grows its CPU/GPU capacity before drawing. The first
+instance of a new pair starts an asynchronous build without re-registering
+the scene or rebuilding unrelated geometry.
 
 Cross-scene sharing requires exact engine identity: the asset's loading engine
 must equal `scene.surface.engine`. Separate surfaces of that engine are supported.
@@ -186,12 +202,11 @@ A prefix table of the last unpinned reference validates each fallback slice in
 constant time, including overlapping slices, without repeatedly scanning it.
 
 Deferred scene builds stage packets transactionally. If any later batch fails,
-all staged packets are disposed and their previous packet/renderable markers
-restored, so retry cannot orphan buffers or acquired texture references.
-If the deferred build rejects, it re-arms exactly one feature-owned builder in
-the scene queue. A repaired `registerScene`/`buildScene` call drains that work
-normally; successful batches are not appended twice, and disposed scenes do
-not re-arm asynchronous work.
+unpublished packets release their buffers and texture leases immediately.
+While staging, one queued builder lets a retry join the same promise if an
+unrelated builder fails first. The builder drains new pairs before leaving
+the queue. A failed MeshLoD build stays queued for a repaired retry unless
+the scene was disposed.
 
 One output file contains one primitive hierarchy. A multi-primitive
 conversion gives each output a deterministic `.meshNNN.primNNN.mlod`
@@ -211,19 +226,62 @@ Fine-page requests later use the same byte-range source.
 
 ## 8. Scene integration
 
-`mesh-lod-scene.ts` installs a single deferred scene builder and registers
-batches by asset/material identity. Instance world matrices, visibility,
+`mesh-lod-scene.ts` groups instances by asset/material identity. It queues
+a deferred builder during startup and attaches new batches asynchronously
+after registration. Instance world matrices, visibility,
 and per-instance error overrides are read during updates. The builder
 validates the supported PBR subset before constructing material-owned
 renderables. Ordinary source glTF meshes are unnecessary to render MeshLoD;
 the demo loads a GLB only to reuse its PBR materials and node transforms.
 
+### Dynamic registration
+
+- `addMeshLoDToScene(scene: SceneContext, instance: MeshLoDInstance): void`
+  validates engine, asset, scene and material before mutation. Repeated adds
+  are idempotent. The first add installs scene cleanup so disposal also
+  releases registry references before startup. Before registration the deferred builder drains missing
+  batches, including arrivals during an asynchronous build. After registration
+  only the first addition to a new pair starts a build. Additional instances
+  join its same mutable instance list, including during pipeline preparation.
+- The runtime path stages a candidate through the same PBR builder as startup.
+  It pre-binds the candidate to active render tasks using the scene renderable
+  staging helper. A successful commit appends it in render order and increments
+  the draw-list version. Removed, disposed or replaced candidates release
+  their packets without publishing. A failed attachment leaves other batches
+  intact. The next frame throws the error only if the batch still belongs to
+  the scene. Removing the last instance cancels any undelivered error.
+  For a retryable attachment failure, remove all instances of the affected pair
+  and add them again after correcting the cause.
+- For on-demand rendering, `await whenSceneBuildsComplete(scene)` before the
+  next frame. Continuous rendering picks up the change automatically.
+  Material rebuilds wait for pending registrations and publish only to batches
+  still owned by the scene.
+- `removeMeshLoDFromScene(scene: SceneContext, instance: MeshLoDInstance): void`
+  immediately stops selection. Removing the last instance cancels a pending
+  registration. An empty live batch can be reused within the same synchronous
+  turn. Otherwise its renderable and registry entries are removed at the next
+  microtask and its packet retires behind a GPU fence. Shared assets remain
+  caller-owned. Call `disposeMeshLoDAsset(asset)` only after all uses end.
+
+Tests cover startup and runtime registration, new and shared pairs, teardown
+and re-addition, failed attachment, material changes and device recovery in
+both CPU and GPU selection modes. The shaders and draw protocol are unchanged.
+
 ## 9. Diagnostics and verification
 
 Diagnostics expose source/rendered triangles, selected meshlets, visible
 groups, maximum selected/unmet error, page demand and residency, downloaded
-bytes, cache use, and selection mode. Integration tests compare the CPU
-oracle to GPU selection, streaming, lifecycle, and indirect-draw behavior.
+bytes, cache use, and selection mode. A submitted frame with no remaining
+selection for a previously drawn asset clears its triangle and meshlet
+counts, even if the last instance left during that frame. An empty GPU
+batch contributes no snapshot. An active batch awaiting GPU readback keeps
+its previous selection. An abort restores and keeps tracking the prior
+snapshots until a successful submission. With no previous snapshot to
+restore, an abort clears the provisional CPU draw counts immediately
+without advancing the frame clock. Removing one instance leaves other
+scenes' selections intact.
+Integration tests compare the CPU oracle to GPU selection, streaming,
+lifecycle, and indirect-draw behavior.
 The demo workflow test checks startup, controls, and source-asset loading
 without changing reference screenshots. Demo GPU timing uses the
 non-additive `totalDurationMs` from `getRenderTaskGpuTimings`.
@@ -466,10 +524,13 @@ remains set even when its accumulated benefit is zero. The nonvisual
 `mesh-lod-demand.spec.ts` plumbing test runs the production WGSL and
 readback decoder, moves a pending refinement request from 2.4 to 1.9 px,
 and verifies that only genuinely withdrawn demand cancels the request.
-It also sums shared missing-page demand from multiple viewport-filling instances,
-including 18 px error at a 2 px threshold on a 1024-by-1024 target, and compares
-the positive accumulated priorities with the packed-buffer GPU model.
-The same probe also compares actual CPU binding demand. Its browser module URLs
+For two identical viewport-filling instances, the CPU binding and packed-buffer
+model must both report priorities of 256 and 544 at 18 and 36 px error. Apple
+Metal can project those errors one float32 step lower. The probe bounds that
+difference to one step and checks the GPU priority exactly against
+`2 * 1024² * (errorPx / 2 - 1) / 65536` using the measured unmet error.
+Zero and saturated priorities must match exactly on all three paths.
+The probe's browser module URLs
 use canonical `/@fs/` paths on Windows and POSIX: an extra slash creates a distinct
 ES module URL and must not split the injected decoder from the loader's singleton.
 The probe verifies that the loader actually calls the injected decoder.
@@ -611,11 +672,18 @@ fine pages can stream again on demand. A missing pinned page fails recovery
 explicitly instead of displaying incomplete coarse geometry.
 Each successful rebuild synchronizes the batch's `renderable` marker with its
 result, including clearing it when an empty batch returns `null` and recovery
-omits that batch from the scene's renderables. After registration, instance
-additions require an existing batch with a live renderable. Reactivating a batch
-dropped during recovery rejects with `MLOD_INVALID_OPTION` before changing its
-instances or registering deferred work; the one-time scene builder is not replayed.
-An empty batch that still has a live renderable can accept an instance again.
+omits that batch from the scene's renderables. A later registration rebuilds
+the pair on demand. If an asset had no registered batches during device loss,
+the first new batch recovers its pinned geometry on the replacement device.
+If those pages are lost, the next frame reports the recovery error once.
+Other assets can still attach independently.
+
+After loading optional shader modules, the builder checks that the asset's
+geometry belongs to the current device before allocating a packet. A runtime
+attachment retries if the device changes before publication. Recovery checks
+that each batch still owns the rebuilt packet when restoring the draw list.
+A temporarily empty batch keeps its packet until the removal microtask.
+Reinserting an instance before that microtask preserves the recovered draw.
 Recovery acquires the replacement packet's texture leases before disposing the
 outgoing packet generation, including when a persistent target reuses its update
 batch. Outgoing disposal unregisters its target disposers, clears CPU scratch and

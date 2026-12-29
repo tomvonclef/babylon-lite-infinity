@@ -188,6 +188,4 @@ Pair these with the normal scene API — `createSceneContext(engine, { defaultRe
 
 - 🚀 **[Getting Started](01-getting-started.md)** — the full (rendering) engine and the Lite mental model.
 - 🧱 **[Animation](architecture/07-animation.md)** — animation groups also advance under `stepScene`.
-- 🌐 **[github.com/BabylonJS/Babylon-Lite](https://github.com/BabylonJS/Babylon-Lite)** — source, issues, and the scene gallery.
-
-Running Lite headlessly and hitting a wall? **[Open an issue](https://github.com/BabylonJS/Babylon-Lite/issues)** — this feature's direction is shaped directly by what people need from it. 💙
+- 🌐 **[Babylon-Lite-Infinity](https://github.com/tomvonclef/babylon-lite-infinity)** — browse the source or comment on a [fork pull request](https://github.com/tomvonclef/babylon-lite-infinity/pulls).

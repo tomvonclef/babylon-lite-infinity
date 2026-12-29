@@ -760,11 +760,9 @@ describe("MeshLoD render equivalence — one indirect draw per batch key", () =>
         }
         expect(scene._deferredBuilders).toHaveLength(1);
         expect(scene._renderables).toHaveLength(0);
-        expect(scene._disposables).toHaveLength(initialDisposables);
+        expect(scene._disposables).toHaveLength(initialDisposables + 1); // one registry cleanup, even before a successful build
         expect(scene._meshLoDRegistry!.batches.every((batch) => !batch._packet && !batch.renderable)).toBe(true);
         const staged = mock.device.buffers.slice(start);
-        flushGpuResourceRetirements(engine);
-        await waitForGpuResourceRetirements(engine);
         expect(staged.every((buffer) => buffer.destroyed)).toBe(true);
         expect(refs.get(texture.texture) ?? 0).toBe(initialRefs);
         mock.device.limits.maxStorageBufferBindingSize *= 2;

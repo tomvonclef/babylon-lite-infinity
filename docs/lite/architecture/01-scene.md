@@ -86,10 +86,10 @@ export function onSceneDispose(scene: SceneContext, cb: () => void): void;
  *  Rebuilds the scene first when its light/shadow topology changed since the initial build. */
 export function registerScene(scene: SceneContext): Promise<void>;
 
-/** Resolves once the meshes added (or given a material) after registration, and the text, depth-hosted sprite
- *  and billboard members added after it, have been built, starting the builds of still-queued meshes without a
- *  frame. Errors are thrown from the next frame, not rejected; await explicit rebuild APIs (e.g.
- *  `rebuildMaterial()`) separately. See "Runtime Adds & Removals". */
+/** Wait for runtime mesh and material builds, MeshLoD batches, text, particle systems,
+ *  depth-hosted sprites and billboards. Queued meshes can build before the next frame.
+ *  The next frame reports failures. Await explicit rebuild APIs like rebuildMaterial()
+ *  separately. See "Runtime Adds & Removals". */
 export function whenSceneBuildsComplete(scene: SceneContext): Promise<void>;
 
 /** Remove the scene from the engine render list without disposing scene-owned resources. */
@@ -255,7 +255,12 @@ This decouples scene setup from GPU resource creation, ensures all assets are lo
 
 ### Runtime Adds & Removals (after `registerScene`)
 
-Deferred builders only run at boot, inside `buildScene()`. Meshes added afterwards go through the
+For streamed blocks, `addMeshLoDToScene` attaches a new asset/material pair asynchronously
+or reuses a live batch. Removing a block's instances leaves shared assets available to other
+blocks. See [dynamic registration](mesh-lod.md#dynamic-registration) for the attachment and
+retirement rules.
+
+Deferred builders only run at boot, inside `buildScene()`. Ordinary meshes added afterwards go through the
 per-frame material-swap queue (`processMaterialSwaps`, drained from the scene's `_update` hook), which
 covers two distinct cases (custom renderables attach directly instead; see Custom-renderable collections):
 
@@ -288,7 +293,7 @@ reasons back for the next frame's drain (27-render-pipeline, PBR Material Rebuil
 `whenSceneBuildsComplete(scene)` (`scene-builds-complete.ts`) is the readiness signal for these builds, for
 applications that render on demand and would otherwise never render the frame that shows the mesh. Its
 scope is the material-swap queue (mesh adds and material assignments after registration) plus the
-custom-renderable attachments started after the first build. Explicit rebuild
+custom-renderable attachments (including MeshLoD batches) started after the first build. Explicit rebuild
 APIs (`rebuildMaterial()`, `enableMaterialPlugins()`, `rebuildSceneRenderables()`) return their own
 promise, which callers await separately; for example, the first PBR `rebuildMaterial()` starts with a
 preload chain that is neither a drain nor tracked by `_runtimeBuilds` until later. It loops until nothing

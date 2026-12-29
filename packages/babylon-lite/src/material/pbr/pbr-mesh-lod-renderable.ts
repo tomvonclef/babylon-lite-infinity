@@ -33,7 +33,7 @@ import { validateMeshLoDMaterial } from "./pbr-mesh-lod-material.js";
 import type { MeshLoDSceneBatch } from "../../mesh-lod/mesh-lod-scene.js";
 import type { MeshLoDCpuInstanceHistory } from "../../mesh-lod/mesh-lod-scene-selection.js";
 import { driveMeshLoDStreaming, getMeshLoDSelectionCamera, selectMeshLoDBatch, validateMeshLoDEngine } from "../../mesh-lod/mesh-lod-scene-selection.js";
-import { queueMeshLoDFrame } from "../../mesh-lod/mesh-lod-runtime.js";
+import { ensureMeshLoDAssetDevice } from "../../mesh-lod/mesh-lod-runtime.js";
 import { createMeshLoDError } from "../../mesh-lod/mesh-lod-errors.js";
 import type { MeshLoDGpuBatchState, MeshLoDGpuFrameParams, MeshLoDGpuInstanceState, MeshLoDUpdateBatch } from "../../mesh-lod/mesh-lod-selection-gpu.js";
 import { meshLoDConeCullMargin } from "../../mesh-lod/mesh-lod-selection-math.js";
@@ -180,7 +180,7 @@ interface MeshLoDBatchPacket {
     /** Per-frame resolved binding + indirect buffer the draw closure consumes. */
     activeBindGroup: GPUBindGroup | null;
     activeIndirectBuffer: GPUBuffer | null;
-    dispose(): void;
+    dispose(fenced?: boolean): void;
 }
 
 function buildBindGroup(
@@ -509,14 +509,7 @@ function buildGpuFrame(batch: MeshLoDSceneBatch, camera: Camera, context: DrawUp
 function updatePacketGpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet: MeshLoDBatchPacket, context: DrawUpdateContext, updateBatch: MeshLoDUpdateBatch): void {
     const camera = context._camera;
     if (!camera || batch.instances.length === 0) {
-        if (packet.gpuBatchState) {
-            queueMeshLoDFrame(batch.asset._runtime, packet.gpuBatchState, "gpu", [], {
-                visibleGroupCount: 0,
-                fallbackGroupCount: 0,
-                maximumSelectedErrorPixels: 0,
-                maximumUnmetErrorPixels: 0,
-            });
-        }
+        // No producer this frame. Submission expires its prior snapshot.
         setActiveDraw(engine, packet, null, null);
         return;
     }
@@ -576,9 +569,11 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
     }
     const runtime = batch.asset._runtime;
     const fog = _scene.fog ? await import("./pbr-fog-wgsl.js") : undefined;
-    if (runtime.disposed) {
+    if (_scene._z || runtime.disposed || !batch.instances.length) {
         return null;
     }
+    // The device can change while the fog module loads.
+    ensureMeshLoDAssetDevice(engine, batch.asset);
     const environment = batch.material._unlit === true ? null : (_scene._envTextures ?? null);
     const features = detectFeatures(batch.material, environment !== null);
     const textureLeases = [batch.material.baseColorTexture, batch.material.normalTexture, batch.material.ormTexture, batch.material.emissiveTexture]
@@ -659,7 +654,7 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
             gpuBoundInstances: null,
             activeBindGroup: null,
             activeIndirectBuffer: null,
-            dispose: () => {
+            dispose: (fenced) => {
                 if (sceneDisposed) {
                     return;
                 }
@@ -668,12 +663,17 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
                     release();
                 }
                 disposeDrawPacket(batch, packet);
-                retireGpuResources(engine, () => {
+                const releaseMaterial = (): void => {
                     materialUbo.destroy();
                     for (const { texture, allocation } of textureLeases) {
                         releaseTextureAllocation(allocation, texture.texture === allocation ? texture : undefined);
                     }
-                });
+                };
+                if (fenced) {
+                    releaseMaterial();
+                } else {
+                    retireGpuResources(engine, releaseMaterial);
+                }
             },
         };
         const bindingPackets = new Map<MeshLoDBatchPacket, () => void>();
@@ -688,6 +688,7 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
         const renderable: Renderable = {
             order: 100,
             isTransparent: false,
+            _isCurrent: () => !sceneDisposed && !runtime.disposed && batch._packet === packet && device === engine._device,
             bind(eng: EngineContext, sig: RenderTargetSignature): DrawBinding {
                 if (sceneDisposed) {
                     throw createMeshLoDError("MLOD_DISPOSED", "MeshLoD renderable has been disposed");

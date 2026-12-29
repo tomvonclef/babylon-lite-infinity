@@ -2,14 +2,14 @@ import type { SceneContext } from "./scene-core.js";
 import { _reportRuntimeBuildError, processMaterialSwaps } from "./scene-material-swap.js";
 
 /**
- * Resolves once the meshes added to the scene, or given a new material, after `registerScene()`
- * have been built, together with the billboards, depth-hosted sprite layers, text and particle
- * systems added after it.
+ * Wait for runtime builds after `registerScene()`. This includes new meshes,
+ * material assignments, MeshLoD batches, billboards, depth-hosted sprite
+ * layers, text and particle systems.
  *
- * Such meshes are built asynchronously when they need a material group or pipeline variant the
- * scene has not built yet, and appear in a later frame; the other renderables are always built
- * asynchronously. A scene that renders on demand can await this and then render again (or take a
- * screenshot) so they are not missing.
+ * An on-demand renderer can await this before drawing a newly added block.
+ * MeshLoD builds a new asset/material pair asynchronously. Adding another
+ * instance to a live batch reuses it. Fine geometry pages can keep streaming
+ * after the batch is ready.
  *
  * Meshes still queued for the next frame are handed to the build here, so no frame has to be
  * rendered first. Builds started while waiting are waited for too.

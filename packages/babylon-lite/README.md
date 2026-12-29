@@ -1,14 +1,23 @@
-# Babylon Lite
+# Babylon-Lite-Infinity
 
-A lightweight, tree-shakable, WebGPU-first rendering library derived from
-[Babylon.js](https://www.babylonjs.com/). Import only what you use and ship a
-minimal bundle.
+This is the WebGPU engine in [Babylon-Lite-Infinity](https://github.com/tomvonclef/babylon-lite-infinity),
+a fork of [Babylon Lite](https://github.com/BabylonJS/Babylon-Lite) derived from
+[Babylon.js](https://www.babylonjs.com/). The fork explores streaming large worlds such as Knox3D.
+An application can add and remove MeshLoD instances while a scene runs and share assets across
+blocks. The application owns block selection and asset lifetime.
 
 ## Installation
 
+Run `pnpm install` and `pnpm build` at the fork's workspace root. From a separate app, install
+the resulting directory using the path to your checkout.
+
 ```bash
-npm install @babylonjs/lite
+npm install /path/to/babylon-lite-infinity/packages/babylon-lite/build
 ```
+
+The built package retains the `@babylonjs/lite` import name used below. Installing that name
+directly from the npm registry gets upstream Babylon Lite. Inside this workspace, import the
+engine source from `babylon-lite`.
 
 ## Quick start
 
@@ -79,7 +88,8 @@ self-host them.
 
 ## Documentation
 
-Full documentation is available at
+See the [fork's block streaming example](https://github.com/tomvonclef/babylon-lite-infinity#streaming-a-block)
+for dynamic MeshLoD registration and cleanup. Upstream Babylon Lite documentation is available at
 [https://doc.babylonjs.com/lite/](https://doc.babylonjs.com/lite/).
 
 ## Optional navigation

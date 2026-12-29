@@ -6,9 +6,9 @@
  *  imported by the facade) is what lets non-MeshLoD bundles fetch zero MeshLoD
  *  runtime bytes.
  *
- *  The concrete loading/selection/streaming behavior is filled in across the
- *  Phase 3–7 tasks; this file grows with each. The type surface below is the
- *  stable internal contract those tasks target. */
+ *  Cache limits apply per asset. Instances in different blocks or scenes
+ *  on the same engine share that asset’s pages. The application controls
+ *  total residency by choosing which assets to keep alive. */
 
 import type { EngineContext } from "../engine/engine.js";
 import type { MeshLoDAsset, MeshLoDDebugView, MeshLoDDiagnostics, MeshLoDRequestOptions, MeshLoDSelectionMode, MeshLoDSource } from "./mesh-lod.js";
@@ -16,7 +16,7 @@ import type { ParsedMeshLoDContainer } from "./mesh-lod-format.js";
 import type { MeshLoDRangeSource } from "./mesh-lod-range-source.js";
 import { parseMeshLoDContainer, readBootstrapExtent, toMeshLoDMetadata } from "./mesh-lod-format.js";
 import { BOOTSTRAP_FIRST_END, concatBytes, createMeshLoDRangeSource, throwIfAborted } from "./mesh-lod-range-source.js";
-import { createMeshLoDError } from "./mesh-lod-errors.js";
+import { createMeshLoDError, isMeshLoDError } from "./mesh-lod-errors.js";
 import type { MeshLoDError } from "./mesh-lod-errors.js";
 import type { MeshLoDArena, MeshLoDCpuPageCache, MeshLoDEvictionPolicy } from "./mesh-lod-cache.js";
 import {
@@ -909,6 +909,12 @@ function mergedMeshLoDFrame(runtime: MeshLoDAssetRuntime, frame: number): { dema
     };
 }
 
+function clearMeshLoDDrawCounts(runtime: MeshLoDAssetRuntime): void {
+    const diagnostics = runtime.diagnostics as MeshLoDMutableDiagnostics;
+    diagnostics.renderedTriangleCount = 0;
+    diagnostics.selectedMeshletCount = 0;
+}
+
 /** Called once after each successful engine/XR submit, not per batch/readback. */
 export function finishMeshLoDFrame(engine: EngineContext): void {
     const coordinator = _meshLoDFrameCoordinators?.get(engine);
@@ -926,6 +932,10 @@ export function finishMeshLoDFrame(engine: EngineContext): void {
             if (snapshot.frame !== frame || snapshot.mode !== runtime.selectionMode) {
                 runtime._frameSnapshots.delete(key);
             }
+        }
+        // After the last batch leaves, no CPU selection or GPU readback can clear its draw counts.
+        if (!runtime._frameSnapshots.size) {
+            clearMeshLoDDrawCounts(runtime);
         }
         const merged = mergedMeshLoDFrame(runtime, frame);
         stepMeshLoDStreaming(runtime, merged.demand, [], merged.stats);
@@ -954,8 +964,12 @@ function abortMeshLoDFrame(engine: EngineContext): void {
                 runtime._frameSnapshots.delete(producer);
             }
         }
-        if (!runtime.scheduler?.requests.size) {
-            coordinator.tracked.delete(runtime);
+        if (!runtime._frameSnapshots.size) {
+            // CPU selection writes draw counts before submission, even on the first frame.
+            clearMeshLoDDrawCounts(runtime);
+            if (!runtime.scheduler?.requests.size) {
+                coordinator.tracked.delete(runtime);
+            }
         }
     }
     coordinator.pending.clear();
@@ -1037,6 +1051,27 @@ export function _disposeMeshLoDResources(runtime: MeshLoDAssetRuntime): void {
         runtime.gpu.residentPageCount = 0;
     }
     clearMeshLoDCpuPageCache(runtime.cpuPageCache);
+}
+
+/** Recover only this batch's asset. A failed asset must not block unrelated attachments. */
+export function ensureMeshLoDAssetDevice(engine: EngineContext, asset: MeshLoDAsset): void {
+    if (asset._runtime.disposed || asset._runtime.gpuDevice === engine._device) {
+        return;
+    }
+    asset.state = "recovering";
+    try {
+        _recoverMeshLoDAsset(engine, asset._runtime);
+        asset.state = "ready";
+    } catch (error) {
+        asset.state = "failed";
+        asset.error = isMeshLoDError(error)
+            ? error
+            : createMeshLoDError("MLOD_DEVICE_RECOVERY", "failed to rebuild MeshLoD coarse residency", {
+                  cause: error,
+                  actual: error instanceof Error ? error.message : String(error),
+              });
+        throw asset.error;
+    }
 }
 
 /** @internal Rebuild an asset's GPU residency on the recovered device (architecture §14.3).

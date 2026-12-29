@@ -1,9 +1,20 @@
-# Testing
+# Testing Babylon-Lite-Infinity
 
-Babylon Lite uses four categories of automated tests, all orchestrated by
-Playwright and/or Vitest. An Azure Pipelines CI pipeline runs ten parallel
-jobs on every PR targeting `master`, and three validation jobs after each push
-to `master`.
+## MeshLoD checks
+
+Run these focused tests from the workspace root. The unit tests cover registration and removal.
+The Node integration tests exercise shared assets, page budgets, streaming, and device recovery
+with simulated resources.
+
+```sh
+pnpm test:unit tests/lite/unit/mesh-lod
+pnpm test:integration tests/lite/integration/mesh-lod
+```
+
+## Inherited test infrastructure
+
+This fork uses the Babylon Lite test harness. Descriptions of hosted Azure Pipelines,
+BrowserStack jobs, and releases below refer to upstream Babylon Lite.
 
 ---
 

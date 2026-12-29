@@ -1,4 +1,4 @@
-// Babylon Lite — Public API
+// Babylon-Lite-Infinity — public API, retaining Babylon Lite’s root imports.
 // Tree-shakable: import only what you use.
 
 // ─── Standalone browser input ─────────────────────────────────────────

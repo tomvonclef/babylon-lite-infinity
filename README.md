@@ -1,6 +1,17 @@
-# Babylon Lite
+# Babylon-Lite-Infinity
 
-A WebGPU-exclusive, tree-shakable 3D engine that produces pixel-identical output to Babylon.js — in a fraction of the bundle size.
+[Babylon-Lite-Infinity](https://github.com/tomvonclef/babylon-lite-infinity) is a WebGPU-first fork of
+[Babylon Lite](https://github.com/BabylonJS/Babylon-Lite) for experimenting with large streamed worlds
+such as Knox3D. The goal is to keep memory use bounded as the camera travels through a city.
+
+As the camera moves, an application can add a block's MeshLoD instances to a running scene and remove
+them when the block leaves the active area. Instances can share geometry across blocks. MeshLoD streams finer detail within each asset's
+page budget. The application still decides which blocks to load, how many assets to keep, and when to
+release them. There is no automatic city-wide memory limit.
+
+See [Streaming a block](#streaming-a-block) for the instance lifecycle and
+[MeshLoD architecture](docs/lite/architecture/mesh-lod.md) for batching, page residency, and recovery.
+The fork retains Babylon Lite's [Apache 2.0 license](LICENSE).
 
 📖 **[Documentation](docs/lite/00-welcome.md)** — Start with Welcome, then [Getting Started](docs/lite/01-getting-started.md), the [Feature Comparison](docs/lite/02-feature-comparison.md), the [Porting Guide](docs/lite/03-porting-guide.md), [Headless (Null Engine)](docs/lite/05-headless-null-engine.md), and [Right-Handed Coordinate System](docs/lite/07-right-handed-system.md)
 
@@ -13,6 +24,12 @@ A WebGPU-exclusive, tree-shakable 3D engine that produces pixel-identical output
 - A browser with **WebGPU** support (Chrome 113+, Edge 113+, or recent Firefox and Safari)
 
 ## Getting Started
+
+Use this checkout for the fork. Installing `@babylonjs/lite` from the npm registry gets upstream Babylon Lite.
+The workspace uses `babylon-lite` for source imports. To use this revision in another app, run `pnpm build`
+here, then install the local package from that app with
+`npm install /path/to/babylon-lite-infinity/packages/babylon-lite/build`. The built package keeps the
+`@babylonjs/lite` import name.
 
 ```bash
 # 1. Install all workspace dependencies (links the babylon-lite package)
@@ -63,17 +80,37 @@ path. On Windows use `mesh-lod-tool.exe` and join the command onto one line.
 See the [CLI README](https://github.com/CedricGuillemet/MegameshCLI#readme)
 for conversion options, supported inputs, installation, and validation.
 
+## Streaming a block
+
 Serve `.mlod` files with **HTTP byte ranges** and `Content-Encoding: identity`
 (no compression that changes byte offsets). For each primitive, use its
-corresponding source glTF material and placement with the root package API:
+corresponding source glTF material and placement. This example uses the local
+build of the fork and runs after `await registerScene(scene)`. The block owns
+one asset and places one instance at the origin with a supported opaque PBR material.
 
 ```ts
-import { addMeshLoDToScene, createMeshLoDInstance, loadMeshLoD } from "@babylonjs/lite";
+import { addMeshLoDToScene, createMeshLoDInstance, disposeMeshLoDAsset, loadMeshLoD, removeMeshLoDFromScene, whenSceneBuildsComplete } from "@babylonjs/lite";
 
 const asset = await loadMeshLoD(engine, "/mesh-lod/harvard-yenching_institute_statue.mesh000.prim000.mlod");
 const instance = createMeshLoDInstance(asset, sourcePrimitive.material);
 addMeshLoDToScene(scene, instance);
+await whenSceneBuildsComplete(scene); // Before drawing an on-demand frame
+
+function unloadBlock() {
+    removeMeshLoDFromScene(scene, instance);
+    disposeMeshLoDAsset(asset);
+}
 ```
+
+The first instance of a new asset/material pair builds asynchronously.
+Continuous rendering picks it up automatically. The wait above covers the
+batch build while fine pages continue to stream. Build failures surface
+on the next rendered frame.
+
+Call `unloadBlock()` when the block leaves the active area. For a larger
+block, remove each of its instances. If other blocks or scenes on the same
+engine share an asset, move disposal out of the block's cleanup and call
+`disposeMeshLoDAsset(asset)` only after the last user has finished.
 
 After registration, texture/sampler replacements and structural material changes
 such as `doubleSided` require `await rebuildMaterial(scene, material)`, imported
@@ -169,7 +206,7 @@ For pixel-diff visual regression tests against Babylon.js golden references:
 8. Add a bundle-size ceiling in `tests/lite/parity/bundle-size.spec.ts` (never raise without approval)
 9. Run: `pnpm exec playwright test tests/lite/parity/scenes/sceneN-<slug>.spec.ts`
 
-### CI Workflows
+### Upstream Babylon Lite CI workflows
 
 | Workflow        | Trigger     | What it runs                    |
 | --------------- | ----------- | ------------------------------- |

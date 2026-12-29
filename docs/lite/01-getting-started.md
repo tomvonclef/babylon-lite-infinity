@@ -1,22 +1,29 @@
-# Getting Started with Babylon Lite
+# Getting started with Babylon-Lite-Infinity
 
-This guide gets you from `npm install` to a rendered 3D scene, and — just as importantly — gives you the **mental model** for how Babylon Lite is designed so the rest of the API feels predictable.
-
-> New here? Read **[Welcome](00-welcome.md)** first for the big picture and the "which engine should I use?" decision tree. This page assumes you've decided to build with Lite.
-
-> 🛝 **Prefer to try before you install?** The **[Lite Playground](https://liteplayground.babylonjs.com)** runs every example on this page in your browser — no setup required. See the **[Playground guide](04-playground.md)** for a tour.
-
----
+For the fork's purpose and how it relates to upstream Babylon Lite, see [Welcome](00-welcome.md).
+The examples here use the built package. To explore a running scene, see
+[Streaming a block](../../README.md#streaming-a-block).
 
 ## 1. Install
 
-Babylon Lite ships as a single package:
+Use the [workspace prerequisites](../../README.md#prerequisites) and build the fork locally.
 
 ```bash
-npm install @babylonjs/lite
+git clone https://github.com/tomvonclef/babylon-lite-infinity.git
+cd babylon-lite-infinity
+pnpm install
+pnpm build
 ```
 
-That's the whole runtime. There's no plugin registration, no global side effects, and no separate loaders package — every optional feature is a normal `import` that the bundler includes **only if you use it**.
+From a separate app, replace the path below with your checkout's location.
+
+```bash
+npm install /path/to/babylon-lite-infinity/packages/babylon-lite/build
+```
+
+The local build keeps the `@babylonjs/lite` import name used throughout this guide.
+Running `npm install @babylonjs/lite` from the registry installs upstream Babylon Lite.
+Inside the fork's workspace, use `babylon-lite` to import the engine directly from source.
 
 **Requirements:**
 
@@ -74,10 +81,13 @@ Every Lite app follows the same four phases, in order:
 
 1. **Create the engine** — `await createEngine(canvas)` (acquires the GPU device).
 2. **Build the scene** — create a `SceneContext`, then `addToScene()` your camera, lights, meshes, and loaded assets.
-3. **Register** — `await registerScene(scene)` does the deferred GPU work (builds pipelines, partitions renderables). Call this **after** everything is added.
+3. **Register** — `await registerScene(scene)` does the deferred GPU work (builds pipelines, partitions renderables). Register once the initial scene is ready.
 4. **Start** — `await startEngine(engine)` begins the render loop and resolves after the first frame.
 
-If something doesn't appear, it's almost always because it was added **after** `registerScene()`, or never added at all.
+After registration you can add MeshLoD instances with `addMeshLoDToScene(scene, instance)`.
+The first instance of each new asset/material pair builds asynchronously. If you draw on demand,
+await `whenSceneBuildsComplete(scene)` before your next frame. See
+[dynamic registration](architecture/mesh-lod.md#dynamic-registration) for cleanup and error handling.
 
 ### You pay only for what you touch
 
@@ -124,7 +134,7 @@ const sphere = createSphere(engine, { segments: 16, diameter: 2 });
 sphere.material = createPbrMaterial({ baseColorFactor: [0.9, 0.1, 0.1, 1], metallicFactor: 0.1, roughnessFactor: 0.4 });
 addToScene(scene, sphere);
 
-// 3. Register (after everything is added)
+// 3. Register the initial scene
 await registerScene(scene);
 
 // 4. Start the render loop
@@ -218,6 +228,4 @@ You now have the mental model and a running scene. From here:
 - 🧪 **[Headless (Null Engine)](05-headless-null-engine.md)** — run a scene without a GPU for server-side physics and deterministic simulation.
 - 🔍 **[Inspector Lite](08-inspector.md)** — inspect and debug a running Lite scene.
 - 🫱 **[Right-Handed Coordinate System](07-right-handed-system.md)** — compile your app right-handed, like Babylon.js's `useRightHandedSystem`.
-- 🌐 **[github.com/BabylonJS/Babylon-Lite](https://github.com/BabylonJS/Babylon-Lite)** — browse the source and the scene gallery.
-
-Found something missing or confusing? **[Open an issue](https://github.com/BabylonJS/Babylon-Lite/issues)** — early feedback directly shapes the roadmap. 💙
+- 🌐 **[Babylon-Lite-Infinity](https://github.com/tomvonclef/babylon-lite-infinity)** — browse the source or comment on a [fork pull request](https://github.com/tomvonclef/babylon-lite-infinity/pulls).

@@ -1,8 +1,9 @@
 /** MeshLoD — public, tree-shakable opt-in feature facade.
  *
- *  MeshLoD preprocesses large static meshes into meshlets and a clustered
- *  level-of-detail hierarchy, selects meshlets from camera screen-space error, and
- *  renders them efficiently through material-owned indirect WebGPU draws.
+ *  Babylon-Lite-Infinity lets an application stream blocks into a running
+ *  scene. The application chooses the blocks and owns shared assets. MeshLoD
+ *  streams pages of each preprocessed mesh, selects detail by screen-space
+ *  error, and renders through material-owned indirect WebGPU draws.
  *
  *  Everything here is plain state plus standalone functions (Babylon Lite's
  *  one-way-ownership, pure-state style): assets and instances never hold a scene
@@ -325,13 +326,16 @@ export function createMeshLoDInstance(asset: MeshLoDAsset, material: PbrMaterial
 
 /** Register an instance into a scene. Idempotent for the same scene/instance;
  *  does not write a scene reference into the instance. The scene must use the
- *  asset's loading engine; a different engine throws `MLOD_INVALID_OPTION`. */
+ *  asset's loading engine; a different engine throws `MLOD_INVALID_OPTION`.
+ *  In a running scene a new asset/material pair builds asynchronously. Await
+ *  `whenSceneBuildsComplete(scene)` before rendering on demand. */
 export function addMeshLoDToScene(scene: SceneContext, instance: MeshLoDInstance): void {
     requireScene().addMeshLoDInstanceToScene(scene, instance);
 }
 
 /** Remove an instance from a scene. Idempotent; the instance stops being
- *  selected or submitted immediately. */
+ *  selected or submitted immediately. Empty batches retire automatically.
+ *  The caller retains ownership of the shared asset. */
 export function removeMeshLoDFromScene(scene: SceneContext, instance: MeshLoDInstance): void {
     requireScene().removeMeshLoDInstanceFromScene(scene, instance);
 }
@@ -394,10 +398,11 @@ export function getMeshLoDDiagnostics(asset: MeshLoDAsset): MeshLoDDiagnostics {
     return asset.diagnostics;
 }
 
-/** Dispose an asset: abort outstanding work, invalidate completions, mark scene batches
- *  non-drawable, retire the GPU arena/selection buffers after frame safety, release
- *  retained CPU bytes, and mark it disposed. Idempotent. Does not dispose an asset still
- *  used by another scene — that is scene disposal's concern. */
+/** Permanently dispose this asset across all scenes. Remove each block's
+ *  instances with {@link removeMeshLoDFromScene} and wait until the last
+ *  user is finished before calling this. There is no scene reference count.
+ *  Disposal aborts outstanding work, invalidates pending completions, releases
+ *  retained CPU bytes and retires GPU resources. Repeated calls are safe. */
 export function disposeMeshLoDAsset(asset: MeshLoDAsset): void {
     const runtime = asset._runtime;
     if (runtime.disposed) {

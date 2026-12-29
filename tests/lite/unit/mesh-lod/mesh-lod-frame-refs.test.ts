@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadMeshLoD, createMeshLoDInstance } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod.js";
 import { finishMeshLoDFrame, queueMeshLoDFrame, stepMeshLoDStreaming } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-runtime.js";
-import { addMeshLoDInstanceToScene } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-scene.js";
+import { addMeshLoDInstanceToScene, removeMeshLoDInstanceFromScene } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-scene.js";
 import { driveMeshLoDStreaming, selectMeshLoDBatch } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-scene-selection.js";
 import { addMeshLoDPageBenefit } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-selection-math.js";
 import type { MeshLoDSceneBatch } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-scene.js";
@@ -131,6 +131,25 @@ describe("MeshLoD frame references (§14.1)", () => {
             { pageId: 2, priority: 15 },
             { pageId: 3, priority: 0 },
         ]);
+    });
+
+    it("clears provisional CPU counts when the first frame aborts and the batch leaves", async () => {
+        const engine = createMockEngine().engine;
+        const asset = await loadMeshLoD(engine, statueSource(), { selectionMode: "cpu" });
+        const scene = fakeScene(engine);
+        const instance = createMeshLoDInstance(asset, {} as PbrMaterialProps);
+        addMeshLoDInstanceToScene(scene, instance);
+        await scene._deferredBuilders.shift()!();
+        scene._renderables[0]!.bind(engine, SIG).update!(CONTEXT);
+        expect(asset.diagnostics.renderedTriangleCount).toBeGreaterThan(0);
+        expect(asset.diagnostics.selectedMeshletCount).toBeGreaterThan(0);
+        engine._finishOptionalFrame?.(false);
+        expect(asset.diagnostics).toMatchObject({ frameIndex: 0, renderedTriangleCount: 0, selectedMeshletCount: 0 });
+        removeMeshLoDInstanceFromScene(scene, instance);
+        await Promise.resolve();
+        engine._finishOptionalFrame?.(true);
+        expect(asset.diagnostics).toMatchObject({ renderedTriangleCount: 0, selectedMeshletCount: 0 });
+        drainRetirements(engine);
     });
 
     it("discards an aborted frame's demand and CPU usage without advancing the asset clock", async () => {
@@ -296,7 +315,7 @@ describe("MeshLoD frame references (§14.1)", () => {
         expect(page0.frameRefCount).toBe(0);
     });
 
-    it("holds advertised resident pages before GPU selection without aging unselected pages on readback", async () => {
+    it.each([false, true])("holds GPU pages without aging unused pages and clears counts on removal (abort before removal: %s)", async (abort) => {
         const engine = createMockEngine().engine;
         const asset = await loadMeshLoD(engine, statueSource(), { selectionMode: "gpu" });
         const scene = fakeScene(engine);
@@ -323,5 +342,18 @@ describe("MeshLoD frame references (§14.1)", () => {
         expect(page0.lastUsedFrame).toBe(0); // no selected cluster used it
         drainRetirements(engine);
         expect(page0.frameRefCount).toBe(0);
+
+        binding.update!(CONTEXT);
+        engine._finishOptionalFrame?.(!abort);
+        expect(asset.diagnostics).toMatchObject({ renderedTriangleCount: 46, selectedMeshletCount: 10 });
+        removeMeshLoDInstanceFromScene(scene, scene._meshLoDRegistry!.batches[0]!.instances[0]!);
+        if (abort) {
+            await Promise.resolve(); // the next frame has no binding to update
+        } else {
+            binding.update!(CONTEXT); // last removal in this turn, before the batch retires
+        }
+        engine._finishOptionalFrame?.(true);
+        expect(asset.diagnostics).toMatchObject({ renderedTriangleCount: 0, selectedMeshletCount: 0 });
+        drainRetirements(engine);
     });
 });

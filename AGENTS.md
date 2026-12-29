@@ -1,4 +1,4 @@
-# Agent Instructions
+# Babylon-Lite-Infinity agent instructions
 
 ## Mandatory: Read GUIDANCE.md
 
@@ -9,7 +9,19 @@ architectural and workflow decisions.
 
 ---
 
+## Fork scope
+
+Work in [tomvonclef/babylon-lite-infinity](https://github.com/tomvonclef/babylon-lite-infinity).
+The fork explores loading and unloading blocks in large WebGPU worlds such as Knox3D.
+Read [MeshLoD architecture](docs/lite/architecture/mesh-lod.md) for the boundary between
+application-owned assets, scene-owned batches, and per-asset page budgets. Keep streaming
+opt-in and preserve the existing workspace and built package names.
+
 ## Release Commit Messages
+
+The release infrastructure described here belongs to upstream
+[Babylon Lite](https://github.com/BabylonJS/Babylon-Lite). The commit conventions and
+validation guardrails still apply in this fork. A fork commit does not imply an upstream release.
 
 The release pipeline decides between a minor and major release by scanning commit
 messages since the last `npm-lite-v*` tag.
