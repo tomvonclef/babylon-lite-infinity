@@ -1,6 +1,6 @@
-# Babylon Lite
+# Babylon Lite Infinity
 
-A WebGPU-exclusive, tree-shakable 3D engine that produces pixel-identical output to Babylon.js — in a fraction of the bundle size.
+A fork of the WebGPU-exclusive, tree-shakable 3D engine that produces pixel-identical output to Babylon.js in a fraction of the bundle size.
 
 📖 **[Documentation](docs/lite/00-welcome.md)** — Start with Welcome, then [Getting Started](docs/lite/01-getting-started.md), the [Feature Comparison](docs/lite/02-feature-comparison.md), the [Porting Guide](docs/lite/03-porting-guide.md), [Headless (Null Engine)](docs/lite/05-headless-null-engine.md), and [Right-Handed Coordinate System](docs/lite/07-right-handed-system.md)
 
