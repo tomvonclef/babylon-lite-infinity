@@ -1483,12 +1483,19 @@ async function pumpMeshLoDReadback(slot: MeshLoDReadbackSlot, jobs: MeshLoDReadb
     }
 }
 
+/** What an accepted readback confirmed about its own selection. */
+export interface MeshLoDGpuDraw {
+    readonly vertices: number;
+    /** IDs of the pages holding the selected clusters. */
+    readonly pages: readonly number[];
+}
+
 /** Apply one frame's async GPU selection readback: decode per-page demand + diagnostics
  *  from the control buffer and drive the shared streaming engine (demand + resident
  *  frame references + diagnostics). A selected cut that cannot fit the device is
  *  reported on the next synchronous update. A stale readback (disposed asset, or a
  *  generation bump from disposal/device recovery) is dropped. Exported as the internal
- *  test seam that stands in for the real mapAsync resolution. Returns a vertex count only for an accepted readback. */
+ *  test seam that stands in for the real mapAsync resolution. Returns what was drawn only for an accepted readback. */
 export function applyMeshLoDGpuReadback(
     runtime: MeshLoDAssetRuntime,
     state: MeshLoDGpuBatchState,
@@ -1497,7 +1504,7 @@ export function applyMeshLoDGpuReadback(
     generation: number,
     sourceFrame = runtime.frameIndex,
     selectionEpoch = runtime._selectionEpoch
-): number | undefined {
+): MeshLoDGpuDraw | undefined {
     const snapshot = runtime._frameSnapshots.get(state);
     if (
         runtime.disposed ||
@@ -1519,11 +1526,11 @@ export function applyMeshLoDGpuReadback(
         });
         return;
     }
-    const used = new Set<number>();
+    const pages: number[] = [];
     const useOffset = meshLoDPageUseOffset(pageCount);
     for (let pageId = 0; pageId < pageCount; pageId++) {
         if (((control[useOffset + (pageId >>> 5)] ?? 0) & (1 << (pageId & 31))) !== 0) {
-            used.add(pageId);
+            pages.push(pageId);
         }
     }
     const stats: MeshLoDStreamSelectionStats = {
@@ -1532,11 +1539,11 @@ export function applyMeshLoDGpuReadback(
         maximumSelectedErrorPixels: decoded.maximumSelectedErrorPixels,
         maximumUnmetErrorPixels: decoded.maximumUnmetErrorPixels,
     };
-    if (publishMeshLoDGpuReadback(runtime, state, sourceFrame, decoded.demand, stats, [...used])) {
+    if (publishMeshLoDGpuReadback(runtime, state, sourceFrame, decoded.demand, stats, pages)) {
         const diag = runtime.diagnostics as { renderedTriangleCount: number; selectedMeshletCount: number };
         diag.renderedTriangleCount = decoded.renderedTriangleCount;
         diag.selectedMeshletCount = decoded.selectedClusterCount;
-        return decoded.renderedTriangleCount * 3;
+        return { vertices: decoded.renderedTriangleCount * 3, pages };
     }
 }
 
@@ -1853,7 +1860,7 @@ export function queueMeshLoDGpuSelection(
         instanceBuffer: instanceState.instanceBuffer!,
         selectedCapacity: batchState.selectedCapacity,
         instanceCount,
-        directVertices: selection?.vertices,
+        directVertices: selection?.drawn?.vertices,
     };
     if (selection?.keep) {
         return handles;
@@ -1899,10 +1906,10 @@ export function queueMeshLoDGpuSelection(
             control: batchState.controlBuffer!,
             bytes: batchState.controlWords * 4,
             apply: (control) => {
-                const vertices = applyMeshLoDGpuReadback(runtime, batchState, control, pageCount, generation, sourceFrame, selectionEpoch);
+                const drawn = applyMeshLoDGpuReadback(runtime, batchState, control, pageCount, generation, sourceFrame, selectionEpoch);
                 // The closure only updates its own selection, even after a later dispatch.
-                if (selection && vertices !== undefined) {
-                    selection.vertices = vertices;
+                if (selection && drawn) {
+                    selection.drawn = drawn;
                 }
             },
         },

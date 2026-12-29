@@ -10,9 +10,22 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadMeshLoD, createMeshLoDInstance, addMeshLoDToScene, removeMeshLoDFromScene, setMeshLoDSelectionMode } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod.js";
+import {
+    loadMeshLoD,
+    createMeshLoDInstance,
+    addMeshLoDToScene,
+    removeMeshLoDFromScene,
+    setMeshLoDCacheBudget,
+    setMeshLoDSelectionMode,
+} from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod.js";
+import { allocateArenaRun, arenaUsedBytes } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-cache.js";
 import { enableMeshLoDSelectionReuse } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-selection-reuse.js";
-import { CONTROL_TRIANGLE_WORD, type MeshLoDUpdateBatch, type MeshLoDGpuBatchState } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-selection-gpu.js";
+import {
+    CONTROL_TRIANGLE_WORD,
+    meshLoDPageUseOffset,
+    type MeshLoDUpdateBatch,
+    type MeshLoDGpuBatchState,
+} from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-selection-gpu.js";
 import { addMeshLoDInstanceToScene } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-scene.js";
 import { buildMeshLoDBatchRenderable } from "../../../../packages/babylon-lite/src/material/pbr/pbr-mesh-lod-renderable.js";
 import { _setMeshLoDPageDecoder } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-page-decoder.js";
@@ -90,9 +103,16 @@ afterEach(() => {
 });
 
 describe("Optional MeshLoD GPU selection reuse", () => {
-    async function setup(floating = false) {
+    async function setup(floating = false, finePages = 0) {
         const asset = await loadMeshLoD(engine, statueSource(), { selectionMode: "gpu" });
         enableMeshLoDSelectionReuse(asset);
+        const { gpu, pageRecords } = asset._runtime;
+        const fine = gpu.pages.filter((page) => !pageRecords[page.id]!.pinned).slice(0, finePages);
+        for (const page of fine) {
+            page.arenaBytes = pageRecords[page.id]!.decodedBytes;
+            page.arenaOffset = allocateArenaRun(gpu.arena, page.arenaBytes, false)!;
+            page.state = "gpu-resident";
+        }
         const scene = await buildScene(asset, engine, {} as PbrMaterialProps, 1);
         const binding = scene._renderables[0]!.bind(engine, { ...SIG });
         const batch = binding._updateBatches![0] as MeshLoDUpdateBatch;
@@ -108,17 +128,20 @@ describe("Optional MeshLoD GPU selection reuse", () => {
             binding.draw(pass as unknown as GPURenderPassEncoder, engine);
             engine._finishOptionalFrame!(submit);
         };
-        function count(index: number, triangles: number) {
+        function count(index: number, triangles: number, pages: readonly number[] = []) {
             const { readback } = jobs.mock.calls[index]![0];
             const words = new Uint32Array(readback.bytes / 4);
             words[CONTROL_TRIANGLE_WORD] = triangles;
+            for (const id of pages) {
+                words[meshLoDPageUseOffset(asset._runtime.gpu.pages.length) + (id >>> 5)]! |= 1 << (id & 31);
+            }
             readback.apply(words);
         }
         for (let i = 0; i < 6; i++) {
             step();
         }
         expect(jobs).toHaveBeenCalledTimes(6);
-        return { asset, jobs, step, count, pass, context, instance: scene._meshLoDRegistry!.batches[0]!.instances[0]! };
+        return { asset, jobs, step, count, pass, context, fine, instance: scene._meshLoDRegistry!.batches[0]!.instances[0]! };
     }
 
     it("draws only the matching readback directly, retains page holds and refreshes on camera movement", async () => {
@@ -171,6 +194,45 @@ describe("Optional MeshLoD GPU selection reuse", () => {
         step();
         expect(jobs).toHaveBeenCalledTimes(7);
         expect(pass.draw).not.toHaveBeenCalled();
+    });
+
+    it("evicts cold pages but keeps the ones a reused selection draws", async () => {
+        const { asset, step, count, jobs, fine } = await setup(false, 2);
+        const [drawn, cold] = fine as [(typeof fine)[0], (typeof fine)[0]];
+        const runtime = asset._runtime;
+        count(5, 1, [drawn.id]);
+        for (let i = 0; i < runtime.settings.residencyHoldFrames * 2; i++) {
+            step();
+        }
+        expect(jobs).toHaveBeenCalledTimes(6);
+        // Leave room for neither fine page.
+        setMeshLoDCacheBudget(asset, arenaUsedBytes(runtime.gpu.arena) - drawn.arenaBytes - cold.arenaBytes);
+        step();
+        expect(drawn.state).toBe("gpu-resident");
+        expect(cold.state).toBe("evicting");
+    });
+
+    it("stops renewing pages once a new selection leaves them out, and never on an aborted frame", async () => {
+        const { asset, step, count, jobs, fine, context } = await setup(false, 1);
+        const page = fine[0]!;
+        const runtime = asset._runtime;
+        count(5, 1, [page.id]);
+        step();
+        step();
+        expect(page.lastUsedFrame).toBe(runtime.frameIndex - 1);
+        step(false);
+        expect(page.lastUsedFrame).toBe(runtime.frameIndex);
+
+        (context._camera.worldMatrix as unknown as Float32Array)[12] = 50;
+        for (let i = 0; i < 6; i++) {
+            step();
+        }
+        count(jobs.mock.calls.length - 1, 1);
+        const left = page.lastUsedFrame;
+        step();
+        step();
+        expect(jobs).toHaveBeenCalledTimes(12);
+        expect(page.lastUsedFrame).toBe(left);
     });
 
     it.each(["turn", "zoom", "resize", "hidden", "mode", "threshold", "abort", "residency"])("refreshes a settled selection after %s", async (change) => {

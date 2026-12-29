@@ -299,8 +299,13 @@ it again resets the policy. Without it the renderer continues selecting every fr
   (three vertices per triangle). Zero vertices skip the draw. Retry selection after
   twelve waiting frames. Invalidate recorded bundles when the direct count changes
   or drawing switches between direct and indirect.
+- The same readback lists the pages its clusters came from. A reused frame has no
+  readback of its own, so renew those pages' LRU age to the last submitted frame.
+  Otherwise cache pressure could evict geometry that is still on screen. Pages the
+  selection did not use keep aging. An aborted frame renews nothing for itself.
 - Test with the repository's MeshLoD fixture and mock device. Exercise changing views,
-  instances, late counts, dropped readbacks, empty draws, page holds and mode switches.
+  instances, late counts, dropped readbacks, empty draws, page holds, cache pressure
+  and mode switches.
 
 ### Dynamic registration
 
@@ -476,7 +481,8 @@ reclaimed. Protection is acquired while recording GPU selection (before
 the page-state buffer is consumed), and released behind that submission's
 fence; it does not update the page's last-used frame. Only pages actually
 selected by a completed GPU pass update LRU age, using the source frame
-rather than readback completion time. A cold page still referenced by prior
+rather than readback completion time. [Selection reuse](#selection-reuse) renews
+the pages of a selection it draws again. A cold page still referenced by prior
 GPU submissions can be marked evicting under a lowered budget or allocation
 pressure from a demanded replacement: future
 selection excludes it, but its allocation is reclaimed only after the last

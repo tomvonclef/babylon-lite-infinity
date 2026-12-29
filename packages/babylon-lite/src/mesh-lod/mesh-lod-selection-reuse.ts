@@ -2,7 +2,7 @@
  *  Adapted from Sunsphere Explorer's Babylon Lite 1.48.0 patch. */
 import type { Camera } from "../camera/camera.js";
 import type { MeshLoDAsset } from "./mesh-lod.js";
-import type { MeshLoDGpuBatchState, MeshLoDGpuFrameParams, MeshLoDGpuInstanceInput } from "./mesh-lod-selection-gpu.js";
+import type { MeshLoDGpuBatchState, MeshLoDGpuDraw, MeshLoDGpuFrameParams, MeshLoDGpuInstanceInput } from "./mesh-lod-selection-gpu.js";
 
 interface Selection {
     readonly frame: MeshLoDGpuFrameParams;
@@ -11,7 +11,7 @@ interface Selection {
     readonly fresh: number;
     lastFrame: number;
     waited: number;
-    vertices?: number;
+    drawn?: MeshLoDGpuDraw;
     keep: boolean;
 }
 
@@ -93,7 +93,12 @@ export function enableMeshLoDSelectionReuse(asset: MeshLoDAsset): void {
             key.push(instance._instanceId, instance._selectionVersion ?? 0, instance.worldMatrixVersion, +instance.visible, instance.screenSpaceError ?? 0);
         }
         const stable = previous && previous.lastFrame + 1 === sourceFrame && previous.key.length === key.length && key.every((value, i) => value === previous.key[i]);
-        if (stable && previous.fresh === 0 && withinView(asset, instances, camera, previous.eye, frame) && (previous.vertices !== undefined || ++previous.waited <= 12)) {
+        if (stable && previous.fresh === 0 && withinView(asset, instances, camera, previous.eye, frame) && (previous.drawn || ++previous.waited <= 12)) {
+            // No readback will report these pages again. Renew them to the last submitted
+            // frame, which drew this selection, so an abort has nothing to undo.
+            for (const id of previous.drawn?.pages ?? []) {
+                runtime.gpu.pages[id]!.lastUsedFrame = previous.lastFrame;
+            }
             previous.lastFrame = sourceFrame;
             previous.keep = true;
             return previous;
