@@ -34,11 +34,13 @@ Infinity also skips GPU selection for fully hidden batches, groups readbacks, re
 
 For slow cameras in metre-scale worlds, call `enableMeshLoDSelectionReuse(asset)` after loading and before the first draw. The selector includes extra geometry around the view so that small movements can reuse it. This trades some extra triangles and a small delay in detail changes for fewer GPU dispatches. The default remains per-frame selection. See [selection reuse](docs/lite/architecture/mesh-lod.md#selection-reuse) for limits.
 
-Run the standalone MeshLoD checks after installing dependencies. The tests use local assets and a mock GPU to verify streaming, selection, direct draws and resource lifetimes. No city download or application checkout is required.
+The [MeshLoD workflow](.github/workflows/mesh-lod.yml) builds the public package and runs the standalone checks on pull requests and pushes to `master`. To run the same checks locally after installing dependencies, use the commands below. The tests use local assets and a mock GPU to verify streaming, selection, direct draws and resource lifetimes. No city download or application checkout is required.
 
 ```sh
-pnpm test:unit tests/lite/unit/mesh-lod
+pnpm build
+pnpm test:unit tests/lite/unit/mesh-lod tests/lite/unit/handedness-guard.test.ts
 pnpm test:integration tests/lite/integration/mesh-lod
+pnpm test:build tests/lite/build/mesh-lod-tree-shaking.test.ts tests/lite/build/public-api-types.test.ts tests/lite/build/lazy-import-cycles.test.ts
 ```
 
 The [Knox3D preview](https://github.com/tomvonclef/knox3d/tree/codex/babylon-block-streaming/experiments/block-streaming) supplies the moving window, predictive loading, shared downloads and textures, city budget, terrain fallback and performance counters. Applications using the fork choose their own policies.
