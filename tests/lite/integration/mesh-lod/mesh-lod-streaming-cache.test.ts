@@ -12,7 +12,17 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { addMeshLoDToScene, createMeshLoDInstance, disposeMeshLoDAsset, loadMeshLoD, setMeshLoDScreenSpaceError } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod.js";
+import {
+    addMeshLoDToScene,
+    createMeshLoDInstance,
+    disposeMeshLoDAsset,
+    loadMeshLoD,
+    setMeshLoDCacheBudget,
+    setMeshLoDScreenSpaceError,
+    setMeshLoDStreamingPaused,
+} from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod.js";
+import { ARENA_BLOCK_BYTES } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-cache.js";
+import { stepMeshLoDStreaming } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-runtime.js";
 import { _setMeshLoDPageDecoder } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-page-decoder.js";
 import type { MeshLoDAsset, MeshLoDLoadOptions } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod.js";
 import type { SceneContext } from "../../../../packages/babylon-lite/src/scene/scene-core.js";
@@ -232,6 +242,54 @@ describe("MeshLoD streaming — cancellation and stale completions (REQ-STREAM-4
 });
 
 describe("MeshLoD streaming — frame-safe eviction under budget pressure (REQ-CACHE-1/3)", () => {
+    it.each([true, false])("protects fitting geometry during a budget cut with paused=%s", async (paused) => {
+        const h = await setup({}, { maxConcurrentRequests: 1, residencyHoldFrames: 1 });
+        const runtime = h.asset._runtime;
+        const small = runtime.pageRecords.findIndex((p) => !p.pinned && p.decodedBytes <= ARENA_BLOCK_BYTES);
+        const large = runtime.pageRecords.findIndex((p) => !p.pinned && p.decodedBytes > ARENA_BLOCK_BYTES);
+        const budget = h.asset.diagnostics.gpuCacheBudgetBytes;
+        const demand = (pageId: number) => stepMeshLoDStreaming(runtime, [{ pageId, priority: 1 }], []);
+        // The smaller in-flight request still fits exactly after the first cut.
+        demand(small);
+        setMeshLoDCacheBudget(h.asset, h.asset.diagnostics.gpuCacheUsedBytes + ARENA_BLOCK_BYTES);
+        await h.settle();
+        expect(runtime.gpu.pages[small]!.state).toBe("gpu-resident");
+        setMeshLoDCacheBudget(h.asset, budget);
+
+        // Let the small page become evictable before the next cut, with the larger request queued or in flight.
+        stepMeshLoDStreaming(runtime, [], []);
+        setMeshLoDStreamingPaused(h.asset, paused);
+        demand(large);
+        expect(h.server.fineStarts).toHaveLength(paused ? 1 : 2);
+        setMeshLoDCacheBudget(h.asset, h.asset.diagnostics.gpuCacheUsedBytes);
+        setMeshLoDStreamingPaused(h.asset, false);
+        stepMeshLoDStreaming(runtime, [], []);
+        await h.settle();
+        expect(h.server.fineStarts).toHaveLength(paused ? 1 : 2);
+        expect(runtime.gpu.pages[small]!.state).toBe("gpu-resident");
+        expect(runtime.gpu.pages[large]!.state).toBe("unrequested");
+
+        setMeshLoDCacheBudget(h.asset, budget);
+        demand(large);
+        await h.settle();
+        expect(runtime.gpu.pages[large]!.state).toBe("gpu-resident");
+        disposeMeshLoDAsset(h.asset);
+    });
+
+    it("cancels an impossible retry on a budget cut without marking the page failed", async () => {
+        const h = await setup({ finePolicy: { attempts: [500, 206] } });
+        h.frame(3);
+        await h.settle();
+        expect(h.clock.pendingCount()).toBeGreaterThan(0);
+        const starts = h.server.fineStarts.length;
+        setMeshLoDCacheBudget(h.asset, h.asset.diagnostics.gpuCacheUsedBytes);
+        expect(h.clock.pendingCount()).toBe(0);
+        h.clock.advanceMs(250);
+        expect(h.server.fineStarts).toHaveLength(starts);
+        expect(h.asset.diagnostics.terminalFailedPageCount).toBe(0);
+        disposeMeshLoDAsset(h.asset);
+    });
+
     it("keeps committed residency within budget and never evicts the pinned page", async () => {
         // Tight capacity + short hold: fine pages stream in, age out, and get trimmed as the
         // budget is squeezed, but the pinned coarse page always remains resident.

@@ -108,6 +108,8 @@ export interface Renderable {
      *  several renderables or merge its meshes into one. Setting both would rebuild them twice
      *  and leave duplicates in `scene._renderables`. */
     _rebuild?: () => Renderable | null | Promise<Renderable | null>;
+    /** @internal Recheck ownership after other renderables have finished rebuilding. */
+    _isCurrent?: () => boolean;
     /**
      * Resolve target-specific GPU state (pipeline) and return a `DrawBinding` whose
      * `draw` closure captures that state. Called by the render pass task at build/insert

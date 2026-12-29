@@ -49,7 +49,7 @@ export interface MeshLoDSelectionInput {
     readonly groupPageRefs: Uint32Array | readonly number[];
     readonly levelCount: number;
     /** Column-major world matrix (16 floats). */
-    readonly worldMatrix: readonly number[];
+    readonly worldMatrix: ArrayLike<number>;
     readonly camera: MeshLoDCamera;
     /** Normalized frustum planes; an empty list disables culling. */
     readonly frustumPlanes: readonly MeshLoDFrustumPlane[];

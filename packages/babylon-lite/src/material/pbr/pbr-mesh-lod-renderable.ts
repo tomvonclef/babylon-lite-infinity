@@ -5,7 +5,7 @@
  *  unlit fragment pipeline (WGSL in `pbr-mesh-lod-compose.ts`), the fixed v1 group-1
  *  bind group, fallback textures for absent guaranteed channels, per-frame CPU
  *  selection + expansion of pinned clusters into a draw-vertex stream, and one
- *  `drawIndirect` per material/hierarchy batch. The generic renderer only ever sees
+ *  draw per material/hierarchy batch (indirect until an optional reused selection has a confirmed count). The generic renderer only ever sees
  *  an ordinary opaque `Renderable`; no WGSL, pipeline, or bind-group code leaks out
  *  of `material/pbr`. Imported only through the MeshLoD scene path — no module-level
  *  side effects, so non-MeshLoD scenes fetch none of it. */
@@ -24,7 +24,7 @@ import { createEmptyUniformBuffer } from "../../resource/gpu-buffers.js";
 import { acquireGPUTexture } from "../../resource/gpu-texture-acquire.js";
 import { releaseTextureAllocation } from "../../resource/texture-allocation-release.js";
 import type { Camera } from "../../camera/camera.js";
-import { getCameraPosition, getViewProjectionMatrix } from "../../camera/camera.js";
+import { getViewProjectionMatrix } from "../../camera/camera.js";
 import type { EnvironmentTextures } from "../../loader-env/load-env.js";
 import type { Texture2D } from "../../texture/texture-2d.js";
 import { createSolidTexture2D } from "../../texture/solid-texture.js";
@@ -33,7 +33,7 @@ import { validateMeshLoDMaterial } from "./pbr-mesh-lod-material.js";
 import type { MeshLoDSceneBatch } from "../../mesh-lod/mesh-lod-scene.js";
 import type { MeshLoDCpuInstanceHistory } from "../../mesh-lod/mesh-lod-scene-selection.js";
 import { driveMeshLoDStreaming, getMeshLoDSelectionCamera, selectMeshLoDBatch, validateMeshLoDEngine } from "../../mesh-lod/mesh-lod-scene-selection.js";
-import { queueMeshLoDFrame } from "../../mesh-lod/mesh-lod-runtime.js";
+import { ensureMeshLoDAssetDevice } from "../../mesh-lod/mesh-lod-runtime.js";
 import { createMeshLoDError } from "../../mesh-lod/mesh-lod-errors.js";
 import type { MeshLoDGpuBatchState, MeshLoDGpuFrameParams, MeshLoDGpuInstanceState, MeshLoDUpdateBatch } from "../../mesh-lod/mesh-lod-selection-gpu.js";
 import { meshLoDConeCullMargin } from "../../mesh-lod/mesh-lod-selection-math.js";
@@ -51,6 +51,7 @@ import {
 import type { MeshLoDShaderFeatures } from "./pbr-mesh-lod-compose.js";
 import type * as PbrFog from "./pbr-fog-wgsl.js";
 import { composeMeshLoDWgsl, meshLoDShaderKey } from "./pbr-mesh-lod-compose.js";
+import type { ToneMapping } from "./tone-mapping.js";
 import { StandardToneMapping } from "./tone-mapping.js";
 import { meshLoDClusterDebugAttr, meshLoDConeDebugAttr, meshLoDDebugModeCode, meshLoDPageRequestCode, meshLoDPageResidencyCode } from "./pbr-mesh-lod-debug.js";
 import { _rightHanded } from "#coordinate-system";
@@ -146,13 +147,11 @@ interface MeshLoDBatchPacket {
     features: MeshLoDShaderFeatures;
     readonly textures: MeshLoDMaterialTextures;
     readonly environment: EnvironmentTextures | null;
-    shaderModule: GPUShaderModule;
-    shaderKey: string;
+    variant: MeshLoDVariant;
     readonly bindGroupLayout: GPUBindGroupLayout;
     /** CPU-path group-1 bind group. Rebuilt make-before-break when the draw-vertex
      *  buffer grows to hold streamed refinement. */
     bindGroup: GPUBindGroup;
-    readonly pipelines: Map<string, GPURenderPipeline>;
     /** Draw-vertex stream buffer. Grows (make-before-break) past the coarse bound as
      *  fine pages stream in and selection refines. */
     drawVertexBuffer: GPUBuffer;
@@ -180,7 +179,8 @@ interface MeshLoDBatchPacket {
     /** Per-frame resolved binding + indirect buffer the draw closure consumes. */
     activeBindGroup: GPUBindGroup | null;
     activeIndirectBuffer: GPUBuffer | null;
-    dispose(): void;
+    directVertices?: number;
+    dispose(fenced?: boolean): void;
 }
 
 function buildBindGroup(
@@ -251,6 +251,39 @@ function meshLoDBindGroupLayout(engine: EngineContext, hasIbl: boolean): GPUBind
     });
 }
 
+// Share only immutable GPU state. A mask identifies shader features, while
+// the tone mapping object distinguishes custom algorithms with equal IDs.
+interface MeshLoDVariant {
+    readonly key: string;
+    readonly toneMapping: ToneMapping | undefined;
+    readonly module: GPUShaderModule;
+    readonly pipelines: Map<string, GPURenderPipeline>;
+}
+let variants: WeakMap<GPUDevice, WeakMap<object, Map<string, MeshLoDVariant>>> | undefined;
+
+function getVariant(device: GPUDevice, features: MeshLoDShaderFeatures, toneMapping: ToneMapping | undefined): MeshLoDVariant {
+    variants ??= new WeakMap();
+    let byTone = variants.get(device);
+    if (!byTone) {
+        byTone = new WeakMap();
+        variants.set(device, byTone);
+    }
+    const owner = toneMapping ?? device;
+    let byKey = byTone.get(owner);
+    if (!byKey) {
+        byKey = new Map();
+        byTone.set(owner, byKey);
+    }
+    const key = meshLoDShaderKey(features, toneMapping);
+    let variant = byKey.get(key);
+    if (!variant) {
+        const module = device.createShaderModule({ label: `mesh-lod-${key}`, code: composeMeshLoDWgsl(features, toneMapping) });
+        variant = { key, toneMapping, module, pipelines: new Map() };
+        byKey.set(key, variant);
+    }
+    return variant;
+}
+
 function getPipeline(engine: EngineContext, packet: MeshLoDBatchPacket, sig: RenderTargetSignature, scene: SceneContext, material: PbrMaterialProps): GPURenderPipeline {
     if (scene.fog && !packet.fog) {
         throw createMeshLoDError("MLOD_INVALID_OPTION", "configure MeshLoD fog before registering the scene");
@@ -261,13 +294,11 @@ function getPipeline(engine: EngineContext, packet: MeshLoDBatchPacket, sig: Ren
         packet.features = { ...packet.features, hasSpecularAA, fog };
     }
     const toneMapping = scene.imageProcessing?.toneMappingEnabled ? (scene.imageProcessing.toneMapping ?? StandardToneMapping) : undefined;
-    const shaderKey = meshLoDShaderKey(packet.features, toneMapping);
-    if (packet.shaderKey !== shaderKey) {
-        packet.shaderModule = engine._device.createShaderModule({ label: `mesh-lod-${shaderKey}`, code: composeMeshLoDWgsl(packet.features, toneMapping) });
-        packet.shaderKey = shaderKey;
+    if (packet.variant.toneMapping !== toneMapping || packet.variant.key !== meshLoDShaderKey(packet.features, toneMapping)) {
+        packet.variant = getVariant(engine._device, packet.features, toneMapping);
     }
-    const key = `${targetSignatureKey(sig)}:${shaderKey}`;
-    const cached = packet.pipelines.get(key);
+    const key = targetSignatureKey(sig);
+    const cached = packet.variant.pipelines.get(key);
     if (cached) {
         return cached;
     }
@@ -276,13 +307,13 @@ function getPipeline(engine: EngineContext, packet: MeshLoDBatchPacket, sig: Ren
     const pipeline = device.createRenderPipeline({
         label: "mesh-lod",
         layout,
-        vertex: { module: packet.shaderModule, entryPoint: "vs", buffers: [] },
-        fragment: sig._colorFormat ? { module: packet.shaderModule, entryPoint: "fs", targets: [{ format: sig._colorFormat }] } : undefined,
+        vertex: { module: packet.variant.module, entryPoint: "vs", buffers: [] },
+        fragment: sig._colorFormat ? { module: packet.variant.module, entryPoint: "fs", targets: [{ format: sig._colorFormat }] } : undefined,
         depthStencil: sig._depthStencilFormat ? { format: sig._depthStencilFormat, depthCompare: sig._depthCompare ?? REVERSE_DEPTH_COMPARE, depthWriteEnabled: true } : undefined,
         multisample: { count: sig._sampleCount },
         primitive: { topology: "triangle-list", cullMode: packet.features.doubleSided ? "none" : "back", frontFace: _rightHanded ? "cw" : "ccw" },
     });
-    packet.pipelines.set(key, pipeline);
+    packet.variant.pipelines.set(key, pipeline);
     return pipeline;
 }
 
@@ -355,8 +386,9 @@ function ensureCpuInstanceCapacity(engine: EngineContext, batch: MeshLoDSceneBat
 
 /** The opaque render bundle bakes both resources, so a mode switch or buffer
  *  replacement must re-record it before the next draw. */
-function setActiveDraw(engine: EngineContext, packet: MeshLoDBatchPacket, bindGroup: GPUBindGroup | null, indirectBuffer: GPUBuffer | null): void {
-    if (packet.activeBindGroup !== bindGroup || packet.activeIndirectBuffer !== indirectBuffer) {
+function setActiveDraw(engine: EngineContext, packet: MeshLoDBatchPacket, bindGroup: GPUBindGroup | null, indirectBuffer: GPUBuffer | null, directVertices?: number): void {
+    if (packet.activeBindGroup !== bindGroup || packet.activeIndirectBuffer !== indirectBuffer || packet.directVertices !== directVertices) {
+        packet.directVertices = directVertices;
         packet.activeBindGroup = bindGroup;
         packet.activeIndirectBuffer = indirectBuffer;
         invalidateRenderBundles(engine);
@@ -411,7 +443,7 @@ function updatePacketCpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet
             inst,
             new Uint32Array(inst.buffer),
             localInstance * (INSTANCE_STRIDE / 4),
-            selection.instance.worldMatrix,
+            selection.worldMatrix,
             selection.instance.visible,
             selection.instance._instanceId,
             selection.instance.screenSpaceError
@@ -428,11 +460,9 @@ function updatePacketCpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet
             // observational — packed into the reserved draw-vertex word.
             let debugAttr = 0;
             if (debugMode === 6) {
-                const camera = context._camera;
-                const position = camera ? getCameraPosition(camera) : null;
                 const margin =
-                    position && batch.material.doubleSided !== true
-                        ? meshLoDConeCullMargin(selection.instance.worldMatrix, [position.x, position.y, position.z], cluster.center, cluster.radius, cluster.normalCone)
+                    batch.material.doubleSided !== true
+                        ? meshLoDConeCullMargin(selection.worldMatrix, selection.cameraPos, cluster.center, cluster.radius, cluster.normalCone)
                         : Number.POSITIVE_INFINITY;
                 debugAttr = meshLoDConeDebugAttr(margin);
             } else if (debugMode !== 0) {
@@ -486,6 +516,7 @@ function buildGpuFrame(batch: MeshLoDSceneBatch, camera: Camera, context: DrawUp
     const v = camera.viewport;
     const aspect = (context.targetWidth / context.targetHeight) * (v ? v.width / v.height : 1);
     return {
+        worldOrigin: selectionCamera.worldOrigin,
         cameraPos: selectionCamera.position,
         verticalFov: selectionCamera.verticalFov,
         perspectivePixelScale: selectionCamera.perspectivePixelScale,
@@ -509,21 +540,23 @@ function buildGpuFrame(batch: MeshLoDSceneBatch, camera: Camera, context: DrawUp
 function updatePacketGpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet: MeshLoDBatchPacket, context: DrawUpdateContext, updateBatch: MeshLoDUpdateBatch): void {
     const camera = context._camera;
     if (!camera || batch.instances.length === 0) {
-        if (packet.gpuBatchState) {
-            queueMeshLoDFrame(batch.asset._runtime, packet.gpuBatchState, "gpu", [], {
-                visibleGroupCount: 0,
-                fallbackGroupCount: 0,
-                maximumSelectedErrorPixels: 0,
-                maximumUnmetErrorPixels: 0,
-            });
-        }
+        // No producer this frame. Submission expires its prior snapshot.
         setActiveDraw(engine, packet, null, null);
         return;
     }
     const runtime = batch.asset._runtime;
     packet.gpuInstanceState ??= createMeshLoDGpuInstanceState(runtime.groups.length);
     packet.gpuBatchState ??= createMeshLoDGpuBatchState();
-    const handles = queueMeshLoDGpuSelection(engine, updateBatch, runtime, packet.gpuInstanceState, packet.gpuBatchState, batch.instances, buildGpuFrame(batch, camera, context));
+    const handles = queueMeshLoDGpuSelection(
+        engine,
+        updateBatch,
+        runtime,
+        packet.gpuInstanceState,
+        packet.gpuBatchState,
+        batch.instances,
+        buildGpuFrame(batch, camera, context),
+        camera
+    );
     if (!handles) {
         setActiveDraw(engine, packet, null, null);
         return;
@@ -542,7 +575,7 @@ function updatePacketGpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet
         packet.gpuBoundDrawVertices = handles.drawVertexBuffer;
         packet.gpuBoundInstances = handles.instanceBuffer;
     }
-    setActiveDraw(engine, packet, packet.gpuBindGroup, handles.drawArgsBuffer);
+    setActiveDraw(engine, packet, packet.gpuBindGroup, handles.drawArgsBuffer, handles.directVertices);
 }
 
 /** Dispatch the per-frame update to the CPU reference or GPU production path. A disposed
@@ -576,9 +609,11 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
     }
     const runtime = batch.asset._runtime;
     const fog = _scene.fog ? await import("./pbr-fog-wgsl.js") : undefined;
-    if (runtime.disposed) {
+    if (_scene._z || runtime.disposed || !batch.instances.length) {
         return null;
     }
+    // The device can change while the fog module loads.
+    ensureMeshLoDAssetDevice(engine, batch.asset);
     const environment = batch.material._unlit === true ? null : (_scene._envTextures ?? null);
     const features = detectFeatures(batch.material, environment !== null);
     const textureLeases = [batch.material.baseColorTexture, batch.material.normalTexture, batch.material.ormTexture, batch.material.emissiveTexture]
@@ -624,19 +659,14 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
 
         const bindGroupLayout = meshLoDBindGroupLayout(engine, features.hasIbl);
         const toneMapping = _scene.imageProcessing?.toneMappingEnabled ? (_scene.imageProcessing.toneMapping ?? StandardToneMapping) : undefined;
-        const shaderKey = meshLoDShaderKey(shaderFeatures, toneMapping);
-        const shaderModule = device.createShaderModule({ label: `mesh-lod-${shaderKey}`, code: composeMeshLoDWgsl(shaderFeatures, toneMapping) });
-
         const packet: MeshLoDBatchPacket = {
             features: shaderFeatures,
             fog,
             textures,
             environment,
-            shaderModule,
-            shaderKey,
+            variant: getVariant(device, shaderFeatures, toneMapping),
             bindGroupLayout,
             bindGroup: buildBindGroup(engine, bindGroupLayout, textures, drawVertexBuffer, instanceBuffer, runtime.gpu.arena.buffer, materialUbo, environment),
-            pipelines: new Map(),
             drawVertexBuffer,
             instanceBuffer,
             indirectBuffer,
@@ -659,7 +689,7 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
             gpuBoundInstances: null,
             activeBindGroup: null,
             activeIndirectBuffer: null,
-            dispose: () => {
+            dispose: (fenced) => {
                 if (sceneDisposed) {
                     return;
                 }
@@ -668,12 +698,17 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
                     release();
                 }
                 disposeDrawPacket(batch, packet);
-                retireGpuResources(engine, () => {
+                const releaseMaterial = (): void => {
                     materialUbo.destroy();
                     for (const { texture, allocation } of textureLeases) {
                         releaseTextureAllocation(allocation, texture.texture === allocation ? texture : undefined);
                     }
-                });
+                };
+                if (fenced) {
+                    releaseMaterial();
+                } else {
+                    retireGpuResources(engine, releaseMaterial);
+                }
             },
         };
         const bindingPackets = new Map<MeshLoDBatchPacket, () => void>();
@@ -688,6 +723,7 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
         const renderable: Renderable = {
             order: 100,
             isTransparent: false,
+            _isCurrent: () => !sceneDisposed && !runtime.disposed && batch._packet === packet && device === engine._device,
             bind(eng: EngineContext, sig: RenderTargetSignature): DrawBinding {
                 if (sceneDisposed) {
                     throw createMeshLoDError("MLOD_DISPOSED", "MeshLoD renderable has been disposed");
@@ -737,7 +773,13 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
                             return 0;
                         }
                         pass.setBindGroup(1, passPacket.activeBindGroup);
-                        pass.drawIndirect(passPacket.activeIndirectBuffer, 0);
+                        if (passPacket.directVertices === undefined) {
+                            pass.drawIndirect(passPacket.activeIndirectBuffer, 0);
+                        } else if (passPacket.directVertices > 0) {
+                            pass.draw(passPacket.directVertices);
+                        } else {
+                            return 0;
+                        }
                         return 1;
                     },
                     _updateBatches: [updateBatch],

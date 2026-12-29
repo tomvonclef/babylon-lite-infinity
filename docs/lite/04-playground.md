@@ -1,5 +1,9 @@
 # The Babylon Lite Playground
 
+To test **Babylon-Lite-Infinity**, run `pnpm dev:playground` from the fork's workspace root
+and use the local nightly engine at [localhost:5175](http://localhost:5175).
+The hosted playground described below runs upstream Babylon Lite.
+
 The **[Lite Playground](https://liteplayground.babylonjs.com)** is the fastest way to try Babylon Lite. Write TypeScript with full IntelliSense, run it live on a WebGPU canvas, and save & share the result as a link — all in the browser, with **nothing to install**.
 
 > 🌐 **Open it now: [liteplayground.babylonjs.com](https://liteplayground.babylonjs.com)**
@@ -234,6 +238,4 @@ To re-run after editing, send `{ type: "run" }`; to stop the scene, send `{ type
 - 🚀 **[Getting Started](01-getting-started.md)** — the mental model behind the code you'll write in the Playground.
 - 🔁 **[Porting Guide](03-porting-guide.md)** — translate a Babylon.js scene to Lite, then paste it in and run.
 - 📊 **[Feature Comparison](02-feature-comparison.md)** — what Lite covers today, so you know what will run.
-- 🌐 **[github.com/BabylonJS/Babylon-Lite](https://github.com/BabylonJS/Babylon-Lite)** — the source, including the Playground itself under `playground/`.
-
-Built something worth sharing, or hit a rough edge? Save a snippet and **[open an issue](https://github.com/BabylonJS/Babylon-Lite/issues)** — early feedback directly shapes the roadmap. 💙
+- 🌐 **[Babylon-Lite-Infinity](https://github.com/tomvonclef/babylon-lite-infinity)** — browse the source or comment on a [fork pull request](https://github.com/tomvonclef/babylon-lite-infinity/pulls).

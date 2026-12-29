@@ -39,6 +39,7 @@ export interface MockDevice {
     readonly queue: {
         writeBuffer(buffer: MockBuffer, offset: number, data: ArrayBuffer | ArrayBufferView, dataOffset?: number, size?: number): void;
         writeTexture(...args: unknown[]): void;
+        onSubmittedWorkDone(): Promise<void>;
     };
 }
 
@@ -102,6 +103,7 @@ export function createMockDevice(limitBytes = 1024 * 1024 * 1024): MockDevice {
                 writes.push({ buffer, offset, byteLength });
             },
             writeTexture() {},
+            onSubmittedWorkDone: async () => undefined,
         },
     };
     return device;

@@ -306,7 +306,7 @@ function pruneObsolete(scheduler: MeshLoDRequestScheduler): void {
  *  A `fetching` transfer is aborted; its slot is released exactly once when the abort
  *  rejection lands (the removed record is then stale, so it cannot commit or resurrect
  *  even if the page is re-demanded meanwhile). */
-function cancelRequest(scheduler: MeshLoDRequestScheduler, request: MeshLoDPageRequest): void {
+export function cancelRequest(scheduler: MeshLoDRequestScheduler, request: MeshLoDPageRequest): void {
     request.cancelled = true;
     if (request.retryTimer !== null) {
         scheduler.timers.clearTimer(request.retryTimer);

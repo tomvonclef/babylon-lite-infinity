@@ -209,5 +209,15 @@ describe("MeshLoD shared-asset lifecycle", () => {
         expect(asset._runtime.disposed).toBe(false);
         expect(frame(engine, bindingA, 6)).toBe(0); // empty batch draws nothing
         expect(frame(engine, bindingB, 6)).toBe(1); // shared asset still renders in scene B
+        expect(asset.diagnostics.renderedTriangleCount).toBeGreaterThan(0);
+        expect(asset.diagnostics.selectedMeshletCount).toBeGreaterThan(0);
+
+        removeMeshLoDFromScene(sceneB, instanceB);
+        await Promise.resolve();
+        expect(sceneB._renderables).toHaveLength(0);
+        engine._finishOptionalFrame?.(true);
+        expect(asset.diagnostics.renderedTriangleCount).toBe(0);
+        expect(asset.diagnostics.selectedMeshletCount).toBe(0);
+        expect(asset.state).toBe("ready");
     });
 });

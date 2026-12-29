@@ -1,4 +1,7 @@
-# Babylon Lite Playground
+# Babylon-Lite-Infinity local playground
+
+Use the local **nightly** engine to test the fork's MeshLoD changes. It builds from
+this checkout. Selecting a published version from a CDN loads upstream Babylon Lite.
 
 A modern, ES-first playground for [Babylon Lite](../packages/babylon-lite) — edit
 TypeScript with full IntelliSense, run it live on a WebGPU canvas, and save & share
@@ -426,7 +429,9 @@ window.addEventListener("message", (e) => {
 
 ## Deployment
 
-The playground deploys to its own subdomain, **liteplayground.babylonjs.com**, via
+This section describes upstream Babylon Lite deployments. Running the fork locally uses the workspace build.
+
+The upstream playground deploys to its own subdomain, **liteplayground.babylonjs.com**, via
 `azure-pipelines-playground.yml` (mirrors the demos pipeline): it runs
 `pnpm build:playground`, zips `playground/dist`, and POSTs it to the Babylon
 deployment server, then purges the CDN. The pipeline checks out full history

@@ -1,4 +1,12 @@
-# Lite Philosophy
+# Babylon-Lite-Infinity design goals
+
+For a streamed city such as Knox3D, the goal is to keep the active part of the world in memory
+as the camera moves. An application chooses blocks. MeshLoD handles detail within each loaded
+asset. A useful test is to load two blocks that share geometry, unload one, then revisit it.
+The remaining block should keep drawing throughout. The last user should be able to release
+the asset. These goals build on the design priorities of upstream Babylon Lite.
+
+## Babylon Lite philosophy
 
 Babylon.js was built around broad usability: simple APIs, strong developer ergonomics, performance, and long-term compatibility across many use cases. Bundle size was not its primary constraint.
 

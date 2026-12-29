@@ -17,9 +17,46 @@ beforeEach(() => {
 afterEach(() => {
     _setMeshLoDPageDecoder(null);
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
 });
 
 describe("MeshLoD arena cleanup", () => {
+    it("yields before a pinned upload only when a requested time slice expires", async () => {
+        const { engine, device } = createMockEngine();
+        const pause = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("scheduler", { yield: pause });
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => ++now);
+        await loadMeshLoD(engine, source());
+        await loadMeshLoD(engine, source(), { yieldAfterMs: 4 });
+        expect(pause).not.toHaveBeenCalled();
+        await loadMeshLoD(engine, source(), { yieldAfterMs: 0.5 });
+        expect(pause).toHaveBeenCalledOnce();
+        expect(device.writes).toHaveLength(3);
+    });
+
+    it.each(["abort", "replace device"])("releases an unfinished arena after yielding (%s)", async (action) => {
+        const { engine, device } = createMockEngine();
+        const controller = new AbortController();
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => ++now);
+        vi.stubGlobal("scheduler", {
+            yield() {
+                if (action === "abort") {
+                    controller.abort();
+                } else {
+                    (engine as unknown as { _device: MockDevice })._device = createMockDevice();
+                }
+                return Promise.resolve();
+            },
+        });
+        await expect(loadMeshLoD(engine, source(), { signal: controller.signal, yieldAfterMs: 1 })).rejects.toMatchObject({
+            code: action === "abort" ? "MLOD_ABORTED" : "MLOD_DEVICE_RECOVERY",
+        });
+        expect(device.buffers[0]!.destroyed).toBe(true);
+        expect(device.writes).toHaveLength(0);
+    });
+
     it("destroys the arena when pinned decoding fails", async () => {
         const decoder: MeshoptDecoderModule = {
             ready: Promise.resolve(),

@@ -1,4 +1,10 @@
-# Contributing to Babylon Lite
+# Contributing to Babylon-Lite-Infinity
+
+Send fork changes to [tomvonclef/babylon-lite-infinity](https://github.com/tomvonclef/babylon-lite-infinity).
+For streaming changes, describe what happens when a block arrives during a build, leaves, and returns.
+Check that unloading it preserves assets shared by neighboring blocks or other scenes. See the
+[MeshLoD lifecycle](docs/lite/architecture/mesh-lod.md#dynamic-registration) and
+[focused checks](TESTING.md#meshlod-checks).
 
 ## Checking Lite documentation
 
@@ -26,7 +32,7 @@ Pick the next available scene number (e.g., `23`) and a descriptive slug:
 <html lang="en">
     <head>
         <meta charset="UTF-8" />
-        <title>Babylon Lite — Scene N: My Feature</title>
+        <title>Babylon-Lite-Infinity — Scene N: My Feature</title>
         <style>
             html,
             body {

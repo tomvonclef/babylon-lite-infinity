@@ -1,0 +1,26 @@
+name: MeshLoD
+on:
+    pull_request:
+    push:
+        branches: [master]
+
+permissions:
+    contents: read
+
+jobs:
+    streaming:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+              with:
+                  node-version: 24
+            - run: corepack enable
+            - run: pnpm install --frozen-lockfile
+            - run: pnpm build
+            - run: pnpm test:unit tests/lite/unit/mesh-lod tests/lite/unit/handedness-guard.test.ts
+            - run: pnpm test:integration tests/lite/integration/mesh-lod
+            - run: pnpm test:build tests/lite/build/mesh-lod-tree-shaking.test.ts tests/lite/build/public-api-types.test.ts tests/lite/build/lazy-import-cycles.test.ts

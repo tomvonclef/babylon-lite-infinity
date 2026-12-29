@@ -1,4 +1,4 @@
-// Babylon Lite — Public API
+// Babylon-Lite-Infinity — public API, retaining Babylon Lite’s root imports.
 // Tree-shakable: import only what you use.
 
 // ─── Standalone browser input ─────────────────────────────────────────
@@ -1659,6 +1659,7 @@ export {
 // facade has no side effects and pulls in no runtime/decoder/material chunks;
 // those load only when loadMeshLoD is first called, so non-MeshLoD scenes fetch
 // zero MeshLoD bytes.
+export { enableMeshLoDSelectionReuse } from "./mesh-lod/mesh-lod-selection-reuse.js";
 export {
     loadMeshLoD,
     createMeshLoDInstance,

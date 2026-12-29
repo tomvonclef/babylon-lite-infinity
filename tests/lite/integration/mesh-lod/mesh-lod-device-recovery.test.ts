@@ -25,6 +25,7 @@ import { releaseTexture } from "../../../../packages/babylon-lite/src/resource/t
 import { _textureOwners } from "../../../../packages/babylon-lite/src/resource/texture-owner-state.js";
 import type { Texture2D } from "../../../../packages/babylon-lite/src/texture/texture-2d.js";
 import type { MeshLoDAsset, MeshLoDInstance, MeshLoDSelectionMode, MeshLoDLoadOptions } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod.js";
+import { whenSceneBuildsComplete } from "../../../../packages/babylon-lite/src/scene/scene-builds-complete.js";
 import type { SceneContext } from "../../../../packages/babylon-lite/src/scene/scene-core.js";
 import type { Camera } from "../../../../packages/babylon-lite/src/camera/camera.js";
 import type { PbrMaterialProps } from "../../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
@@ -38,7 +39,16 @@ const statueSource = (): ArrayBuffer => new Uint8Array(readFileSync(STATUE)).sli
 const SIG: RenderTargetSignature = { _colorFormat: "rgba8unorm", _depthStencilFormat: "depth24plus-stencil8", _sampleCount: 1 };
 
 function fakeScene(engine: EngineContext): SceneContext {
-    return { _deferredBuilders: [], _renderables: [], _disposables: [], surface: { engine } } as unknown as SceneContext;
+    return {
+        _deferredBuilders: [],
+        _renderables: [],
+        _disposables: [],
+        _beforeRender: [],
+        _frameGraph: { _tasks: [] },
+        _materialSwapQueue: [],
+        _renderableVersion: 0,
+        surface: { engine },
+    } as unknown as SceneContext;
 }
 
 function fakeCamera(): Camera {
@@ -248,7 +258,28 @@ describe("MeshLoD device recovery", () => {
         expect(scene._renderables).toHaveLength(0); // the failed asset's batch is skipped
     });
 
-    it.each(["cpu", "gpu"] as const)("rejects reactivation of an empty batch dropped during recovery (%s)", async (selectionMode) => {
+    it("reports a failed reattachment once without blocking other assets on the replacement device", async () => {
+        const { engine, asset, instance, scene } = await setup();
+        const other = await loadMeshLoD(engine, statueSource());
+        removeMeshLoDInstanceFromScene(scene, instance);
+        await whenSceneBuildsComplete(scene);
+        await waitForGpuResourceRetirements(engine);
+        clearMeshLoDCpuPageCache(asset._runtime.cpuPageCache);
+        await recover(engine, scene);
+
+        addMeshLoDInstanceToScene(scene, instance);
+        addMeshLoDInstanceToScene(scene, createMeshLoDInstance(other, instance.material));
+        await whenSceneBuildsComplete(scene);
+        expect(asset.state).toBe("failed");
+        expect(scene._beforeRender).toHaveLength(1);
+        expect(() => scene._beforeRender[0]!(0)).toThrowError(expect.objectContaining({ code: "MLOD_DEVICE_RECOVERY" }));
+        expect(scene._beforeRender).toHaveLength(0);
+        expect(other._runtime.gpuDevice).toBe(engine._device);
+        expect(scene._renderables).toHaveLength(1);
+        expect(scene._renderables[0]).toBe(scene._meshLoDRegistry!.byAsset.get(other)?.get(instance.material)?.renderable);
+    });
+
+    it.each(["cpu", "gpu"] as const)("rebuilds an asset reattached after device loss while absent (%s)", async (selectionMode) => {
         const { engine, asset, instance, scene } = await setup(selectionMode);
         const registry = scene._meshLoDRegistry!;
         const batch = registry.batches[0]!;
@@ -256,20 +287,24 @@ describe("MeshLoD device recovery", () => {
         expect(scene._deferredBuilders).toHaveLength(0);
         removeMeshLoDInstanceFromScene(scene, instance);
 
+        await whenSceneBuildsComplete(scene);
+        await waitForGpuResourceRetirements(engine);
+        expect(registry.batches).toEqual([]);
+        expect(registry.byAsset.size).toBe(0);
         await recover(engine, scene);
-
         expect(scene._renderables).toHaveLength(0);
         expect(batch.renderable).toBeUndefined();
-        expect(asset._runtime.gpuDevice).toBe(engine._device);
-        expect(() => addMeshLoDInstanceToScene(scene, instance)).toThrowError(expect.objectContaining({ code: "MLOD_INVALID_OPTION" }));
-        expect(batch.instances).toHaveLength(0);
+        expect(asset._runtime.gpuDevice).not.toBe(engine._device);
+        addMeshLoDInstanceToScene(scene, instance);
+        await whenSceneBuildsComplete(scene);
         expect(instance._selectionVersion).toBe(1);
-        expect(scene._meshLoDRegistry).toBe(registry);
-        expect(registry.batches).toEqual([batch]);
-        expect(registry.byAsset.get(asset)?.get(instance.material)).toBe(batch);
-        expect(registry.builderRegistered).toBe(true);
+        expect(asset._runtime.gpuDevice).toBe(engine._device);
         expect(scene._deferredBuilders).toHaveLength(0);
-        expect(scene._renderables).toHaveLength(0);
+        expect(scene._renderables).toHaveLength(1);
+        expect(registry.byAsset.get(asset)?.get(instance.material)?.renderable).toBe(scene._renderables[0]);
+        const binding = scene._renderables[0]!.bind(engine, SIG);
+        binding.update!(CONTEXT);
+        expect(binding.draw(createMockRenderPass() as unknown as GPURenderPassEncoder, engine)).toBe(1);
     });
 
     it.each(["cpu", "gpu"] as const)("retains remove/re-add support while the recovered batch has a live renderable (%s)", async (selectionMode) => {

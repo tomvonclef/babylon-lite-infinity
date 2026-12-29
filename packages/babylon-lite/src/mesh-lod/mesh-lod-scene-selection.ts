@@ -5,6 +5,7 @@
 
 import type { EngineContext } from "../engine/engine.js";
 import type { DrawUpdateContext } from "../render/renderable.js";
+import type { Vec3 } from "../math/types.js";
 import type { Camera } from "../camera/camera.js";
 import { getCameraPosition, getEffectiveAspectRatio, getProjectionMatrix } from "../camera/camera.js";
 import type { MeshLoDInstance } from "./mesh-lod.js";
@@ -15,14 +16,14 @@ import type { MeshLoDPageDemand } from "./mesh-lod-scheduler.js";
 import { createMeshLoDError } from "./mesh-lod-errors.js";
 import type { MeshLoDCamera, MeshLoDSelectionResult } from "./mesh-lod-selection-cpu.js";
 import { selectMeshLoDCpu } from "./mesh-lod-selection-cpu.js";
-import { addMeshLoDPageBenefit } from "./mesh-lod-selection-math.js";
+import { addMeshLoDPageBenefit, writeMeshLoDTranslation } from "./mesh-lod-selection-math.js";
 
 /** @internal Reject engine configurations outside the MeshLoD rendering contract. */
 export function validateMeshLoDEngine(engine: EngineContext): void {
-    if (engine.useFloatingOrigin) {
-        throw createMeshLoDError("MLOD_INVALID_OPTION", "MeshLoD v1 does not support floating-origin rendering", {
-            expected: "useFloatingOrigin: false",
-            actual: "useFloatingOrigin: true",
+    if (engine.useFloatingOrigin && !engine.useHighPrecisionMatrix) {
+        throw createMeshLoDError("MLOD_INVALID_OPTION", "MeshLoD floating origin requires high-precision matrices", {
+            expected: "useHighPrecisionMatrix: true",
+            actual: "useHighPrecisionMatrix: false",
         });
     }
 }
@@ -33,6 +34,12 @@ export interface MeshLoDInstanceSelection {
     readonly result: MeshLoDSelectionResult;
 }
 
+/** The CPU draw and debug views must use the same frame as the selector. */
+interface MeshLoDDrawSelection extends MeshLoDInstanceSelection {
+    readonly worldMatrix: ArrayLike<number>;
+    readonly cameraPos: MeshLoDCamera["position"];
+}
+
 /** CPU hysteresis for one stable instance ID in a single render binding. */
 export interface MeshLoDCpuInstanceHistory {
     readonly selectionVersion: number;
@@ -40,12 +47,13 @@ export interface MeshLoDCpuInstanceHistory {
 }
 
 /** @internal Resolve viewport pixels and the active projection's SSE scale for both selectors. */
-export function getMeshLoDSelectionCamera(camera: Camera, context: DrawUpdateContext): MeshLoDCamera {
+export function getMeshLoDSelectionCamera(camera: Camera, context: DrawUpdateContext): MeshLoDCamera & { readonly worldOrigin?: Vec3 } {
     const position = getCameraPosition(camera);
     const ortho = camera.ortho;
     const targetHeight = context.targetHeight * (camera.viewport?.height ?? 1);
     return {
-        position: [position.x, position.y, position.z],
+        worldOrigin: camera._useFloatingOrigin ? position : undefined,
+        position: camera._useFloatingOrigin ? [0, 0, 0] : [position.x, position.y, position.z],
         verticalFov: camera.fov,
         perspectivePixelScale: ortho
             ? undefined
@@ -61,7 +69,7 @@ export function getMeshLoDSelectionCamera(camera: Camera, context: DrawUpdateCon
  *  batch. Coarse-only Phase 4 leaves frustum culling disabled (empty plane list);
  *  GPU selection adds it. Returns one result per visible instance, updating each
  *  instance's prior hysteresis state in the caller's binding-owned map. */
-export function selectMeshLoDBatch(batch: MeshLoDSceneBatch, context: DrawUpdateContext, history: Map<number, MeshLoDCpuInstanceHistory>): MeshLoDInstanceSelection[] {
+export function selectMeshLoDBatch(batch: MeshLoDSceneBatch, context: DrawUpdateContext, history: Map<number, MeshLoDCpuInstanceHistory>): MeshLoDDrawSelection[] {
     const registeredIds = new Set(batch.instances.map((instance) => instance._instanceId));
     for (const id of history.keys()) {
         if (!registeredIds.has(id)) {
@@ -77,7 +85,7 @@ export function selectMeshLoDBatch(batch: MeshLoDSceneBatch, context: DrawUpdate
     const isPageResident = (pageId: number): boolean => runtime.gpu.pages[pageId]?.state === "gpu-resident";
     const groupCount = runtime.groups.length;
 
-    const selections: MeshLoDInstanceSelection[] = [];
+    const selections: MeshLoDDrawSelection[] = [];
     for (const instance of batch.instances) {
         if (!instance.visible) {
             continue;
@@ -85,6 +93,12 @@ export function selectMeshLoDBatch(batch: MeshLoDSceneBatch, context: DrawUpdate
         const selectionVersion = instance._selectionVersion ?? 0;
         const prior = history.get(instance._instanceId);
         const wasFineRequired = prior?.selectionVersion === selectionVersion && prior.fineRequired.length === groupCount ? prior.fineRequired : new Uint8Array(groupCount);
+        const absolute = instance.worldMatrix;
+        const relative = oracleCamera.worldOrigin ? Array.from(absolute) : undefined;
+        if (relative) {
+            writeMeshLoDTranslation(relative, 0, absolute, oracleCamera.worldOrigin);
+        }
+        const worldMatrix = relative ?? absolute;
         const result = selectMeshLoDCpu({
             groups: runtime.groups,
             clusters: runtime.clusters,
@@ -92,7 +106,7 @@ export function selectMeshLoDBatch(batch: MeshLoDSceneBatch, context: DrawUpdate
             pageRecords: runtime.pageRecords,
             groupPageRefs: runtime.groupPageRefs,
             levelCount: runtime.header.levelCount,
-            worldMatrix: instance.worldMatrix as unknown as readonly number[],
+            worldMatrix,
             camera: oracleCamera,
             frustumPlanes: [],
             screenSpaceError: instance.screenSpaceError ?? runtime.settings.screenSpaceError,
@@ -102,7 +116,7 @@ export function selectMeshLoDBatch(batch: MeshLoDSceneBatch, context: DrawUpdate
             coneCull: batch.material.doubleSided !== true,
         });
         history.set(instance._instanceId, { selectionVersion, fineRequired: result.fineRequired });
-        selections.push({ instance, result });
+        selections.push({ instance, result, worldMatrix, cameraPos: oracleCamera.position });
     }
     return selections;
 }

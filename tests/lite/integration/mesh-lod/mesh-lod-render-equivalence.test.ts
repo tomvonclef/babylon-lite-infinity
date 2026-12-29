@@ -40,6 +40,9 @@ import type { EngineContext } from "../../../../packages/babylon-lite/src/engine
 import type { RenderTargetSignature } from "../../../../packages/babylon-lite/src/engine/render-target.js";
 import type { DrawUpdateBatch } from "../../../../packages/babylon-lite/src/render/renderable.js";
 import { createXrCamera, updateXrCameraForView } from "../../../../packages/babylon-lite/src/xr/xr-camera.js";
+import { createFreeCamera } from "../../../../packages/babylon-lite/src/camera/free-camera.js";
+import { _setHpmAllocator, _resetMatrixAllocatorForTests } from "../../../../packages/babylon-lite/src/math/_matrix-allocator.js";
+import { allocateF64Mat4 } from "../../../../packages/babylon-lite/src/math/_mat4-storage-f64.js";
 import { getProjectionMatrix } from "../../../../packages/babylon-lite/src/camera/camera.js";
 import { meshLoDDebugModeCode } from "../../../../packages/babylon-lite/src/material/pbr/pbr-mesh-lod-debug.js";
 import { createFillDecoder, createMockDevice, createMockEngine, createMockRenderPass } from "../../unit/mesh-lod/fixtures/gpu-mock.js";
@@ -544,7 +547,62 @@ describe("MeshLoD render equivalence — one indirect draw per batch key", () =>
         bindings.forEach((binding, index) => expect(binding.pipeline).toBe(withAA[index]));
     });
 
-    it.each(["cpu", "gpu"] as const)("rejects floating-origin configuration before deferred draw allocation (%s)", async (selectionMode) => {
+    it.each(["cpu", "gpu"] as const)("keeps sub-metre translations and selection stable at large world coordinates (%s)", async (selectionMode) => {
+        const mock = createMockEngine();
+        engine = mock.engine;
+        engine.useHighPrecisionMatrix = engine.useFloatingOrigin = true;
+        _setHpmAllocator(allocateF64Mat4);
+        try {
+            const asset = await loadMeshLoD(engine, statueSource(), { selectionMode });
+            const scene = await build(asset, createPbrMaterial(), 1);
+            const instance = scene._meshLoDRegistry!.batches[0]!.instances[0]!;
+            const binding = scene._renderables[0]!.bind(engine, { ...SIG });
+            const view = (x: number, y: number, z: number) => {
+                const camera = createFreeCamera({ x, y, z }, { x, y, z: z + 10 });
+                camera._useFloatingOrigin = true;
+                return camera;
+            };
+            const update = (camera: Camera) => {
+                const batch = binding._updateBatches?.[0];
+                batch?.reset();
+                binding.update!({ ...CONTEXT, _camera: camera });
+                batch?.flush(engine);
+            };
+            const data = (label: string) => mock.device.buffers.find((b) => b.label === label && b.data.length > 0)!.data;
+            const snapshot = () => data(selectionMode === "gpu" ? "mesh-lod-params" : "mesh-lod-draw-vertices").slice();
+            instance.position.set(0.25, 0.5, 10.125);
+            update(view(0, 0, 0));
+            const reference = snapshot();
+            const offset = 1e10;
+            instance.position.set(offset + 0.25, -offset + 0.5, offset + 10.125);
+            const camera = view(offset, -offset, offset);
+            update(camera);
+            const translation = () => Array.from(new Float32Array(data("mesh-lod-instances").buffer, 48, 3));
+            expect(translation()).toEqual([0.25, 0.5, 10.125]);
+            expect(snapshot()).toEqual(reference);
+            expect(instance.worldMatrix[12]).toBe(offset + 0.25);
+            if (selectionMode === "gpu") {
+                const writes = () => mock.device.writes.filter((write) => write.buffer.label === "mesh-lod-instances").length;
+                const count = writes();
+                update(camera);
+                expect(writes()).toBe(count);
+                expect(Array.from(new Float32Array(data("mesh-lod-params").buffer, 96, 3))).toEqual([0, 0, 0]);
+            }
+            // Same camera version, different eye. The instance itself stays put.
+            const replacement = view(offset + 0.125, -offset, offset);
+            update(replacement);
+            expect(translation()).toEqual([0.125, 0.5, 10.125]);
+            replacement.position.y -= 0.25;
+            update(replacement);
+            expect(translation()).toEqual([0.125, 0.75, 10.125]);
+            update(fakeCamera());
+            expect(translation()).toEqual([offset, -offset, offset].map(Math.fround));
+        } finally {
+            _resetMatrixAllocatorForTests();
+        }
+    });
+
+    it.each(["cpu", "gpu"] as const)("rejects floating origin without high precision before deferred draw allocation (%s)", async (selectionMode) => {
         const mock = createMockEngine();
         engine = mock.engine;
         const asset = await loadMeshLoD(engine, statueSource(), { selectionMode });
@@ -557,12 +615,12 @@ describe("MeshLoD render equivalence — one indirect draw per batch key", () =>
         engine.useFloatingOrigin = true;
         const allocations = mock.device.buffers.length;
         const uploads = mock.device.writes.length;
-        await expect(scene._deferredBuilders[0]!()).rejects.toMatchObject({ code: "MLOD_INVALID_OPTION", actual: "useFloatingOrigin: true" });
+        await expect(scene._deferredBuilders[0]!()).rejects.toMatchObject({ code: "MLOD_INVALID_OPTION", actual: "useHighPrecisionMatrix: false" });
         expect(mock.device.buffers).toHaveLength(allocations);
         expect(mock.device.writes).toHaveLength(uploads);
     });
 
-    it.each(["cpu", "gpu"] as const)("rejects enabling floating origin on an existing translated-camera binding (%s)", async (selectionMode) => {
+    it.each(["cpu", "gpu"] as const)("rejects enabling floating origin without high precision on an existing binding (%s)", async (selectionMode) => {
         const mock = createMockEngine();
         engine = mock.engine;
         const asset = await loadMeshLoD(engine, statueSource(), { selectionMode });
@@ -574,7 +632,9 @@ describe("MeshLoD render equivalence — one indirect draw per batch key", () =>
         scene._meshLoDRegistry!.batches[0]!.instances[0]!.position.set(1e7 + 2, 0, 0);
         engine.useFloatingOrigin = true;
         const uploads = mock.device.writes.length;
-        expect(() => binding.update!({ ...CONTEXT, _camera: camera })).toThrowError(expect.objectContaining({ code: "MLOD_INVALID_OPTION", actual: "useFloatingOrigin: true" }));
+        expect(() => binding.update!({ ...CONTEXT, _camera: camera })).toThrowError(
+            expect.objectContaining({ code: "MLOD_INVALID_OPTION", actual: "useHighPrecisionMatrix: false" })
+        );
         expect(mock.device.writes).toHaveLength(uploads);
         expect(() => renderable.bind(engine, { ...SIG })).toThrowError(expect.objectContaining({ code: "MLOD_INVALID_OPTION" }));
     });
@@ -760,11 +820,9 @@ describe("MeshLoD render equivalence — one indirect draw per batch key", () =>
         }
         expect(scene._deferredBuilders).toHaveLength(1);
         expect(scene._renderables).toHaveLength(0);
-        expect(scene._disposables).toHaveLength(initialDisposables);
+        expect(scene._disposables).toHaveLength(initialDisposables + 1); // one registry cleanup, even before a successful build
         expect(scene._meshLoDRegistry!.batches.every((batch) => !batch._packet && !batch.renderable)).toBe(true);
         const staged = mock.device.buffers.slice(start);
-        flushGpuResourceRetirements(engine);
-        await waitForGpuResourceRetirements(engine);
         expect(staged.every((buffer) => buffer.destroyed)).toBe(true);
         expect(refs.get(texture.texture) ?? 0).toBe(initialRefs);
         mock.device.limits.maxStorageBufferBindingSize *= 2;
@@ -1048,6 +1106,25 @@ describe("MeshLoD render equivalence — one indirect draw per batch key", () =>
         scene.imageProcessing.contrast = 0.7;
         binding.update!(CONTEXT);
         expect(binding.pipeline).toBe(disabled);
+    });
+
+    it("shares immutable pipelines across streamed materials, keeping target and culling variants separate", async () => {
+        const mock = createMockEngine();
+        engine = mock.engine;
+        const asset = await loadMeshLoD(engine, statueSource());
+        const shaders = vi.spyOn(mock.device, "createShaderModule");
+        const pipelines = vi.spyOn(mock.device, "createRenderPipeline");
+        const first = await build(asset, createPbrMaterial({ roughnessFactor: 0.5 }), 1);
+        const second = await build(asset, createPbrMaterial({ roughnessFactor: 1 }), 1);
+        const original = first._renderables[0]!.bind(engine, { ...SIG });
+        expect(second._renderables[0]!.bind(engine, { ...SIG }).pipeline).toBe(original.pipeline);
+        expect(pipelines).toHaveBeenCalledTimes(1);
+        expect(shaders).toHaveBeenCalledTimes(1);
+        expect(second._renderables[0]!.bind(engine, { ...SIG, _sampleCount: 4 }).pipeline).not.toBe(original.pipeline);
+        const third = await build(asset, createPbrMaterial({ doubleSided: true }), 1);
+        expect(third._renderables[0]!.bind(engine, { ...SIG }).pipeline).not.toBe(original.pipeline);
+        expect(pipelines).toHaveBeenCalledTimes(3);
+        expect(shaders).toHaveBeenCalledTimes(2);
     });
 
     it.each(["cpu", "gpu"] as const)("reuses each target's buffers when render tasks rebind (%s)", async (selectionMode) => {

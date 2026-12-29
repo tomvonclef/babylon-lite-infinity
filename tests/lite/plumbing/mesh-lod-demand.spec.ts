@@ -285,7 +285,7 @@ test("production MeshLoD WGSL preserves zero and high shared-page demand priorit
                             levelCount: 2,
                         },
                     });
-                    shared.push({ readback, cpuDemand, model: model.desiredPages });
+                    shared.push({ errorPixels, readback, cpuDemand, model: model.desiredPages });
                 }
                 const validation = await device.popErrorScope();
                 if (validation) {
@@ -332,10 +332,21 @@ test("production MeshLoD WGSL preserves zero and high shared-page demand priorit
     expect(result.aborts).toBe(1);
     expect(result.failures).toEqual([]);
     expect(result.decoderModes).toEqual(["ATTRIBUTES", "TRIANGLES"]);
-    expect(result.shared.map(({ readback }) => readback.demand[0]?.priority)).toEqual([256, 544, 3.4028234663852886e38 / 65536, 0]);
-    for (const { readback, cpuDemand, model } of result.shared) {
-        expect(readback.demand).toEqual(model);
-        expect(readback.demand).toEqual(cpuDemand);
+    const expectedPriorities = [256, 544, 3.4028234663852886e38 / 65536, 0];
+    expect(result.shared).toHaveLength(expectedPriorities.length);
+    for (const [index, { errorPixels, readback, cpuDemand, model }] of result.shared.entries()) {
+        let priority = expectedPriorities[index]!;
+        expect(model).toEqual([{ pageId: 1, priority }]);
+        expect(cpuDemand).toEqual(model);
+        if (errorPixels === 18 || errorPixels === 36) {
+            // Metal can project one float32 ULP low. Both instances have the same
+            // error and fill the viewport, so the sum for that projection is exact.
+            const projected = readback.maximumUnmetErrorPixels;
+            const ulp = 2 ** (Math.floor(Math.log2(errorPixels)) - 23);
+            expect(Math.abs(projected - errorPixels)).toBeLessThanOrEqual(ulp);
+            priority = (2 * 1024 * 1024 * (projected / 2 - 1)) / 65536;
+        }
+        expect(readback.demand).toEqual([{ pageId: 1, priority }]);
         expect(readback.selectedClusterCount).toBe(2);
         expect(readback.fallbackGroupCount).toBe(2);
     }

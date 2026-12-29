@@ -75,13 +75,16 @@ function crcTable(): Uint32Array {
     if (_crcTable) {
         return _crcTable;
     }
-    const table = new Uint32Array(256);
+    const table = new Uint32Array(8 * 256);
     for (let i = 0; i < 256; i++) {
         let crc = i;
-        for (let bit = 0; bit < 8; bit++) {
-            crc = crc & 1 ? 0x82f63b78 ^ (crc >>> 1) : crc >>> 1;
+        // Each successive table shifts the byte's contribution one byte farther.
+        for (let slice = 0; slice < 8; slice++) {
+            for (let bit = 0; bit < 8; bit++) {
+                crc = crc & 1 ? 0x82f63b78 ^ (crc >>> 1) : crc >>> 1;
+            }
+            table[slice * 256 + i] = crc >>> 0;
         }
-        table[i] = crc >>> 0;
     }
     return (_crcTable = table);
 }
@@ -90,7 +93,25 @@ function crcTable(): Uint32Array {
 export function crc32c(bytes: Uint8Array, begin = 0, end = bytes.length): number {
     const table = crcTable();
     let crc = 0xffffffff;
-    for (let i = begin; i < end; i++) {
+    let i = begin;
+    // Slicing-by-8 supports unaligned views. Keep the byte loop for out-of-range reads.
+    if (Number.isInteger(i) && i >= 0 && i + 8 <= end && end <= bytes.length) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        for (; i + 8 <= end; i += 8) {
+            const a = view.getUint32(i, true) ^ crc;
+            const b = view.getUint32(i + 4, true);
+            crc =
+                table[7 * 256 + (a & 255)]! ^
+                table[6 * 256 + ((a >>> 8) & 255)]! ^
+                table[5 * 256 + ((a >>> 16) & 255)]! ^
+                table[4 * 256 + (a >>> 24)]! ^
+                table[3 * 256 + (b & 255)]! ^
+                table[2 * 256 + ((b >>> 8) & 255)]! ^
+                table[256 + ((b >>> 16) & 255)]! ^
+                table[b >>> 24]!;
+        }
+    }
+    for (; i < end; i++) {
         crc = (table[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8)) >>> 0;
     }
     return (crc ^ 0xffffffff) >>> 0;

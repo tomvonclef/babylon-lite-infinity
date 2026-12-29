@@ -1,4 +1,11 @@
-# Babylon Lite — Architecture Specification (One-Shot Document)
+# Babylon-Lite-Infinity architecture
+
+The fork builds on the Babylon Lite specification below. For streamed worlds,
+start with [runtime scene changes](01-scene.md#runtime-adds--removals-after-registerscene)
+and [MeshLoD](mesh-lod.md). The application chooses which blocks to keep.
+Each scene batches their instances, and each asset manages its own geometry pages.
+
+## Babylon Lite architecture specification
 
 > **Purpose**: This document is the formal specification of Babylon Lite's architecture.
 > It must be so complete that if all source code were deleted, an LLM could perfectly

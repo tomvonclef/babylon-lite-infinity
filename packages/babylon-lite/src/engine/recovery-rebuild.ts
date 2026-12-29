@@ -122,7 +122,11 @@ async function rebuildSceneGpu(engine: EngineContext, scene: SceneContext): Prom
         }
     }
     if (rebuilds.length > 0) {
-        scene._renderables.push(...(await runRecoveryStep("rebuilding renderables", () => rebuildRenderables(rebuilds))));
+        const rebuilt = await runRecoveryStep("rebuilding renderables", () => rebuildRenderables(rebuilds));
+        if (scene._z) {
+            return;
+        }
+        scene._renderables.push(...rebuilt.filter((r) => r._isCurrent?.() !== false));
     }
     scene._renderables.sort((a, b) => a.order - b.order);
     scene._renderableVersion++;

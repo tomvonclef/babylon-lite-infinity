@@ -6,21 +6,22 @@
  *  imported by the facade) is what lets non-MeshLoD bundles fetch zero MeshLoD
  *  runtime bytes.
  *
- *  The concrete loading/selection/streaming behavior is filled in across the
- *  Phase 3–7 tasks; this file grows with each. The type surface below is the
- *  stable internal contract those tasks target. */
+ *  Cache limits apply per asset. Instances in different blocks or scenes
+ *  on the same engine share that asset’s pages. The application controls
+ *  total residency by choosing which assets to keep alive. */
 
 import type { EngineContext } from "../engine/engine.js";
 import type { MeshLoDAsset, MeshLoDDebugView, MeshLoDDiagnostics, MeshLoDRequestOptions, MeshLoDSelectionMode, MeshLoDSource } from "./mesh-lod.js";
 import type { ParsedMeshLoDContainer } from "./mesh-lod-format.js";
 import type { MeshLoDRangeSource } from "./mesh-lod-range-source.js";
-import { parseMeshLoDContainer, readBootstrapExtent, toMeshLoDMetadata } from "./mesh-lod-format.js";
+import { PAGE_MAX_BYTES, parseMeshLoDContainer, readBootstrapExtent, toMeshLoDMetadata } from "./mesh-lod-format.js";
 import { BOOTSTRAP_FIRST_END, concatBytes, createMeshLoDRangeSource, throwIfAborted } from "./mesh-lod-range-source.js";
-import { createMeshLoDError } from "./mesh-lod-errors.js";
+import { createMeshLoDError, isMeshLoDError } from "./mesh-lod-errors.js";
 import type { MeshLoDError } from "./mesh-lod-errors.js";
 import type { MeshLoDArena, MeshLoDCpuPageCache, MeshLoDEvictionPolicy } from "./mesh-lod-cache.js";
 import {
     allocateArenaRun,
+    ARENA_BLOCK_BYTES,
     arenaUsedBytes,
     createMeshLoDArena,
     createMeshLoDCpuPageCache,
@@ -38,9 +39,10 @@ import {
 import { decodeMeshLoDPage, getMeshLoDPageDecoder } from "./mesh-lod-page-decoder.js";
 import type { DecodedMeshLoDPage } from "./mesh-lod-page-decoder.js";
 import type { MeshoptDecoderModule } from "../loader-gltf/meshopt-decode.js";
+import type { MeshLoDReuse } from "./mesh-lod-selection-reuse.js";
 import type { MeshLoDGpuAssetBuffers, MeshLoDGpuSelectedPair } from "./mesh-lod-selection-gpu.js";
 import type { MeshLoDPageDemand, MeshLoDRequestScheduler, MeshLoDSchedulerTimers } from "./mesh-lod-scheduler.js";
-import { createMeshLoDRequestScheduler, disposeMeshLoDRequestScheduler, schedulerQueuedCount, submitMeshLoDDemand } from "./mesh-lod-scheduler.js";
+import { cancelRequest, createMeshLoDRequestScheduler, disposeMeshLoDRequestScheduler, schedulerQueuedCount, submitMeshLoDDemand } from "./mesh-lod-scheduler.js";
 import { retireGpuResources } from "../engine/gpu-resource-retirement.js";
 /** Effective, fully-resolved runtime settings (defaults applied, values validated). */
 export interface MeshLoDEffectiveSettings {
@@ -54,6 +56,7 @@ export interface MeshLoDEffectiveSettings {
     maxConcurrentRequests: number;
     retryCount: number;
     retryDelaysMs: readonly number[];
+    yieldAfterMs: number;
 }
 
 // ─── Parsed immutable `.mlod` records (see architecture section 8) ────
@@ -270,6 +273,8 @@ export interface MeshLoDAssetRuntime {
     frameIndex: number;
     /** @internal Invalidates readbacks recorded under a different CPU/GPU selection mode. */
     _selectionEpoch: number;
+    /** @internal Optional per-binding selection policy. */
+    _reuseSelection?: MeshLoDReuse;
     /** @internal Feature-owned per-producer streaming observations; entries expire when a
      *  producer stops contributing to rendered frames. */
     _frameSnapshots: Map<object, MeshLoDFrameSnapshot>;
@@ -340,7 +345,8 @@ async function prepareCoarseResidency(
     parsed: ParsedMeshLoDContainer,
     coarseBytes: Uint8Array,
     settings: MeshLoDEffectiveSettings,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    sliceStart: number
 ): Promise<MeshLoDGpuState> {
     const pinnedBytes = pinnedAllocationBytes(parsed.pageRecords);
     // Pinned pages count toward both configured budgets (architecture 11.4).
@@ -365,6 +371,7 @@ async function prepareCoarseResidency(
         priority: 0,
         frameRefCount: 0,
     }));
+    const device = engine._device;
     const arena = createMeshLoDArena(engine, settings.cacheCapacityBytes, pinnedBytes);
 
     let residentPageCount = 0;
@@ -375,6 +382,16 @@ async function prepareCoarseResidency(
             const page = pages[id]!;
             if (!record.pinned) {
                 continue; // Fine pages stay unrequested until streaming.
+            }
+            // Keep each page atomic. The initial slice includes metadata parsing.
+            if (settings.yieldAfterMs && performance.now() - sliceStart >= settings.yieldAfterMs) {
+                const scheduler = (globalThis as typeof globalThis & { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+                await (scheduler?.yield?.() ?? new Promise<void>((resolve) => setTimeout(resolve, 0)));
+                throwIfAborted(signal);
+                if (engine._device !== device) {
+                    throw createMeshLoDError("MLOD_DEVICE_RECOVERY", "device changed while loading pinned pages", { pageId: id });
+                }
+                sliceStart = performance.now();
             }
             const stored = coarseBytes.subarray(record.offset, record.offset + record.storedBytes);
             let decoded;
@@ -424,17 +441,12 @@ export async function _loadMeshLoD(
     throwIfAborted(signal);
     const src = await createMeshLoDRangeSource(source, request);
 
-    let parsed: ParsedMeshLoDContainer;
-    let coarseBytes: Uint8Array;
-    if (src.completeBytes) {
-        coarseBytes = src.completeBytes;
-        parsed = parseMeshLoDContainer(coarseBytes);
-    } else {
+    let coarseBytes = src.completeBytes;
+    if (!coarseBytes) {
         const head = await src.read(0, BOOTSTRAP_FIRST_END, signal);
         if (src.completeBytes) {
             // The first response was a full-body 200; use the retained file.
             coarseBytes = src.completeBytes;
-            parsed = parseMeshLoDContainer(coarseBytes);
         } else {
             const extent = readBootstrapExtent(head);
             if (src.totalBytes !== null && src.totalBytes !== extent.totalFileBytes) {
@@ -442,16 +454,17 @@ export async function _loadMeshLoD(
             }
             coarseBytes =
                 head.length >= extent.bootstrapBytes ? head.subarray(0, extent.bootstrapBytes) : concatBytes(head, await src.read(head.length, extent.bootstrapBytes - 1, signal));
-            parsed = parseMeshLoDContainer(coarseBytes);
         }
     }
 
+    const sliceStart = settings.yieldAfterMs ? performance.now() : 0;
+    const parsed = parseMeshLoDContainer(coarseBytes);
     if (src.totalBytes !== null && src.totalBytes !== parsed.header.totalFileBytes) {
         throw createMeshLoDError("MLOD_TRUNCATED", "transport total disagrees with the declared file size", { expected: parsed.header.totalFileBytes, actual: src.totalBytes });
     }
 
     const diagnostics = createDiagnostics(parsed, settings, selectionMode, src.downloadedBytes);
-    const gpu = await prepareCoarseResidency(engine, parsed, coarseBytes, settings, signal);
+    const gpu = await prepareCoarseResidency(engine, parsed, coarseBytes, settings, signal, sliceStart);
     try {
         throwIfAborted(signal);
         reconcileArenaSettings(settings, gpu.arena.capacityBytes);
@@ -552,6 +565,25 @@ export interface MeshLoDStreamSelectionStats {
 /** Inclusive end byte of a page's stored range within the container. */
 function pageByteEnd(record: MeshLoDPageRecord): number {
     return record.offset + record.storedBytes - 1;
+}
+
+// Only pinned blocks are permanently unavailable. Other pages can age out or retire.
+function finePageBudget(runtime: MeshLoDAssetRuntime): number {
+    return floorToBlocks(runtime.settings.cacheBudgetBytes) - runtime.gpu.arena.pinnedCount * ARENA_BLOCK_BYTES;
+}
+
+/** @internal Bypass the usual demand grace period only for pages that can no longer fit. */
+export function _pruneMeshLoDRequests(runtime: MeshLoDAssetRuntime): void {
+    const scheduler = runtime.scheduler;
+    const limit = finePageBudget(runtime);
+    if (!scheduler || limit >= PAGE_MAX_BYTES) {
+        return;
+    }
+    for (const request of scheduler.requests.values()) {
+        if (runtime.pageRecords[request.pageId]!.decodedBytes > limit) {
+            cancelRequest(scheduler, request);
+        }
+    }
 }
 
 /** Fetch one fine page's encoded bytes. A retained encoded copy (CPU cache) short-
@@ -847,7 +879,8 @@ export function queueMeshLoDFrame(
         mode,
         demand: combined ? [...combined] : existing?.mode === mode ? existing.demand : [],
         stats: stats ?? (existing?.mode === mode ? existing.stats : undefined),
-        lastReadbackFrame: mode === "gpu" && demand !== null ? frame : existing?.mode === mode ? existing.lastReadbackFrame : 0,
+        // A fresh GPU snapshot must not accept maps still in flight from before a visibility gap.
+        lastReadbackFrame: mode === "gpu" ? (demand === null && existing?.mode === mode ? existing.lastReadbackFrame : frame) : 0,
     });
     coordinator.pending.add(runtime);
     coordinator.tracked.add(runtime);
@@ -896,17 +929,25 @@ function mergedMeshLoDFrame(runtime: MeshLoDAssetRuntime, frame: number): { dema
             stats.maximumUnmetErrorPixels = Math.max(stats.maximumUnmetErrorPixels, snapshot.stats.maximumUnmetErrorPixels);
         }
     }
+    const fineBudget = finePageBudget(runtime);
     return {
         demand: mergeMeshLoDDemand(demanded).filter(({ pageId }) => {
             const page = runtime.gpu.pages[pageId];
             return (
                 page &&
                 !runtime.pageRecords[pageId]!.pinned &&
+                runtime.pageRecords[pageId]!.decodedBytes <= fineBudget &&
                 (page.state === "unrequested" || page.state === "queued" || page.state === "fetching" || page.state === "retry-wait")
             );
         }),
         stats,
     };
+}
+
+function clearMeshLoDDrawCounts(runtime: MeshLoDAssetRuntime): void {
+    const diagnostics = runtime.diagnostics as MeshLoDMutableDiagnostics;
+    diagnostics.renderedTriangleCount = 0;
+    diagnostics.selectedMeshletCount = 0;
 }
 
 /** Called once after each successful engine/XR submit, not per batch/readback. */
@@ -926,6 +967,10 @@ export function finishMeshLoDFrame(engine: EngineContext): void {
             if (snapshot.frame !== frame || snapshot.mode !== runtime.selectionMode) {
                 runtime._frameSnapshots.delete(key);
             }
+        }
+        // After the last batch leaves, no CPU selection or GPU readback can clear its draw counts.
+        if (!runtime._frameSnapshots.size) {
+            clearMeshLoDDrawCounts(runtime);
         }
         const merged = mergedMeshLoDFrame(runtime, frame);
         stepMeshLoDStreaming(runtime, merged.demand, [], merged.stats);
@@ -954,8 +999,12 @@ function abortMeshLoDFrame(engine: EngineContext): void {
                 runtime._frameSnapshots.delete(producer);
             }
         }
-        if (!runtime.scheduler?.requests.size) {
-            coordinator.tracked.delete(runtime);
+        if (!runtime._frameSnapshots.size) {
+            // CPU selection writes draw counts before submission, even on the first frame.
+            clearMeshLoDDrawCounts(runtime);
+            if (!runtime.scheduler?.requests.size) {
+                coordinator.tracked.delete(runtime);
+            }
         }
     }
     coordinator.pending.clear();
@@ -1037,6 +1086,27 @@ export function _disposeMeshLoDResources(runtime: MeshLoDAssetRuntime): void {
         runtime.gpu.residentPageCount = 0;
     }
     clearMeshLoDCpuPageCache(runtime.cpuPageCache);
+}
+
+/** Recover only this batch's asset. A failed asset must not block unrelated attachments. */
+export function ensureMeshLoDAssetDevice(engine: EngineContext, asset: MeshLoDAsset): void {
+    if (asset._runtime.disposed || asset._runtime.gpuDevice === engine._device) {
+        return;
+    }
+    asset.state = "recovering";
+    try {
+        _recoverMeshLoDAsset(engine, asset._runtime);
+        asset.state = "ready";
+    } catch (error) {
+        asset.state = "failed";
+        asset.error = isMeshLoDError(error)
+            ? error
+            : createMeshLoDError("MLOD_DEVICE_RECOVERY", "failed to rebuild MeshLoD coarse residency", {
+                  cause: error,
+                  actual: error instanceof Error ? error.message : String(error),
+              });
+        throw asset.error;
+    }
 }
 
 /** @internal Rebuild an asset's GPU residency on the recovered device (architecture §14.3).
