@@ -153,6 +153,13 @@ any nonempty group without a reachable leaf fails with
 CRC-resealed full-file, bootstrap, and public URL-load regressions cover
 both omitted pinned groups and omitted fine groups before decode/allocation.
 
+The reader computes reflected CRC32C by slicing eight bytes at a time.
+At first use it builds eight 256-entry tables (8 KiB total). A range can
+start at any byte of the supplied view. Each step folds two little-endian
+words into the checksum and the original byte loop handles any tail.
+The parser and decoder each verify the bytes they consume, including
+when a loader yields between those checks.
+
 Hierarchy, group, and cluster sphere centers must contain only finite float32
 values, and their radii must be finite and nonnegative. Metadata parsing rejects
 invalid components with `MLOD_INVALID_HIERARCHY`, the section type, and the exact
@@ -217,6 +224,18 @@ metadata and decodes/uploads pinned coarse pages before `loadMeshLoD`
 resolves. A bad bootstrap or insufficient pinned-page budget rejects
 the asset; an unavailable fine page does not discard its coarse surface.
 Fine-page requests later use the same byte-range source.
+
+For large blocks, pass `{ yieldAfterMs: 4 }` to `loadMeshLoD` to share the
+main thread during bootstrap. This optional slice length must be finite and
+positive. The first slice starts just before parsing. Before each pinned
+page, the loader checks elapsed time and yields to the browser if the
+slice has expired, using `scheduler.yield()` or a zero-delay timer.
+Parsing and each page's validation, decode and upload run to completion,
+so the time limit is approximate. After a yield, cancellation or device
+replacement destroys the unfinished arena and rejects the load with
+`MLOD_ABORTED` or `MLOD_DEVICE_RECOVERY`, respectively. Omitting the
+option skips clock reads and task yields. Fine-page streaming and rendering
+keep their existing scheduling.
 
 ## 8. Scene integration
 

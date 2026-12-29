@@ -54,6 +54,7 @@ export interface MeshLoDEffectiveSettings {
     maxConcurrentRequests: number;
     retryCount: number;
     retryDelaysMs: readonly number[];
+    yieldAfterMs: number;
 }
 
 // ─── Parsed immutable `.mlod` records (see architecture section 8) ────
@@ -340,7 +341,8 @@ async function prepareCoarseResidency(
     parsed: ParsedMeshLoDContainer,
     coarseBytes: Uint8Array,
     settings: MeshLoDEffectiveSettings,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    sliceStart: number
 ): Promise<MeshLoDGpuState> {
     const pinnedBytes = pinnedAllocationBytes(parsed.pageRecords);
     // Pinned pages count toward both configured budgets (architecture 11.4).
@@ -365,6 +367,7 @@ async function prepareCoarseResidency(
         priority: 0,
         frameRefCount: 0,
     }));
+    const device = engine._device;
     const arena = createMeshLoDArena(engine, settings.cacheCapacityBytes, pinnedBytes);
 
     let residentPageCount = 0;
@@ -375,6 +378,16 @@ async function prepareCoarseResidency(
             const page = pages[id]!;
             if (!record.pinned) {
                 continue; // Fine pages stay unrequested until streaming.
+            }
+            // Keep each page atomic. The initial slice includes metadata parsing.
+            if (settings.yieldAfterMs && performance.now() - sliceStart >= settings.yieldAfterMs) {
+                const scheduler = (globalThis as typeof globalThis & { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+                await (scheduler?.yield?.() ?? new Promise<void>((resolve) => setTimeout(resolve, 0)));
+                throwIfAborted(signal);
+                if (engine._device !== device) {
+                    throw createMeshLoDError("MLOD_DEVICE_RECOVERY", "device changed while loading pinned pages", { pageId: id });
+                }
+                sliceStart = performance.now();
             }
             const stored = coarseBytes.subarray(record.offset, record.offset + record.storedBytes);
             let decoded;
@@ -424,17 +437,12 @@ export async function _loadMeshLoD(
     throwIfAborted(signal);
     const src = await createMeshLoDRangeSource(source, request);
 
-    let parsed: ParsedMeshLoDContainer;
-    let coarseBytes: Uint8Array;
-    if (src.completeBytes) {
-        coarseBytes = src.completeBytes;
-        parsed = parseMeshLoDContainer(coarseBytes);
-    } else {
+    let coarseBytes = src.completeBytes;
+    if (!coarseBytes) {
         const head = await src.read(0, BOOTSTRAP_FIRST_END, signal);
         if (src.completeBytes) {
             // The first response was a full-body 200; use the retained file.
             coarseBytes = src.completeBytes;
-            parsed = parseMeshLoDContainer(coarseBytes);
         } else {
             const extent = readBootstrapExtent(head);
             if (src.totalBytes !== null && src.totalBytes !== extent.totalFileBytes) {
@@ -442,16 +450,17 @@ export async function _loadMeshLoD(
             }
             coarseBytes =
                 head.length >= extent.bootstrapBytes ? head.subarray(0, extent.bootstrapBytes) : concatBytes(head, await src.read(head.length, extent.bootstrapBytes - 1, signal));
-            parsed = parseMeshLoDContainer(coarseBytes);
         }
     }
 
+    const sliceStart = settings.yieldAfterMs ? performance.now() : 0;
+    const parsed = parseMeshLoDContainer(coarseBytes);
     if (src.totalBytes !== null && src.totalBytes !== parsed.header.totalFileBytes) {
         throw createMeshLoDError("MLOD_TRUNCATED", "transport total disagrees with the declared file size", { expected: parsed.header.totalFileBytes, actual: src.totalBytes });
     }
 
     const diagnostics = createDiagnostics(parsed, settings, selectionMode, src.downloadedBytes);
-    const gpu = await prepareCoarseResidency(engine, parsed, coarseBytes, settings, signal);
+    const gpu = await prepareCoarseResidency(engine, parsed, coarseBytes, settings, signal, sliceStart);
     try {
         throwIfAborted(signal);
         reconcileArenaSettings(settings, gpu.arena.capacityBytes);

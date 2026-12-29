@@ -58,6 +58,8 @@ export interface MeshLoDLoadOptions {
     readonly maxConcurrentRequests?: number;
     readonly retryCount?: number;
     readonly retryDelaysMs?: readonly number[];
+    /** Optional positive time slice in milliseconds for yielding before pinned pages during bootstrap. */
+    readonly yieldAfterMs?: number;
     readonly selectionMode?: MeshLoDSelectionMode;
     readonly request?: MeshLoDRequestOptions;
     readonly signal?: AbortSignal;
@@ -245,6 +247,7 @@ export function _resolveMeshLoDLoadOptions(options?: MeshLoDLoadOptions): MeshLo
         maxConcurrentRequests,
         retryCount,
         retryDelaysMs,
+        yieldAfterMs: resolveFinitePositive(options?.yieldAfterMs, 0, "yieldAfterMs"),
     };
 }
 

@@ -36,6 +36,46 @@ import {
     type FixtureLayout,
 } from "./fixtures/mlod-fixture.js";
 
+describe("CRC32C", () => {
+    function bitwise(bytes: Uint8Array, begin: number, end: number): number {
+        let crc = 0xffffffff;
+        for (let i = begin; i < end; i++) {
+            crc ^= bytes[i]!;
+            for (let bit = 0; bit < 8; bit++) {
+                crc = (crc >>> 1) ^ (-(crc & 1) & 0x82f63b78);
+            }
+        }
+        return ~crc >>> 0;
+    }
+
+    it("matches the empty and standard Castagnoli check values", () => {
+        expect(crc32c(new Uint8Array())).toBe(0);
+        expect(crc32c(new TextEncoder().encode("123456789"))).toBe(0xe3069283);
+    });
+
+    it("matches bitwise checks for unaligned subarrays, offsets and all tail lengths", () => {
+        const bytes = Uint8Array.from({ length: PAGE_MAX_BYTES + 32 }, (_, i) => (i * 73) ^ (i >>> 7)).subarray(3, -5);
+        for (let begin = 0; begin < 8; begin++) {
+            for (let length = 0; length < 24; length++) {
+                expect(crc32c(bytes, begin, begin + length)).toBe(bitwise(bytes, begin, begin + length));
+            }
+            expect(crc32c(bytes, begin)).toBe(bitwise(bytes, begin, bytes.length));
+        }
+    });
+
+    it("retains byte-wise behavior outside the view", () => {
+        const bytes = new Uint8Array(16).fill(17);
+        for (const [begin, end] of [
+            [-1, 16],
+            [0, 17],
+            [0.5, 16],
+            [12, 3],
+        ] as const) {
+            expect(crc32c(bytes, begin, end)).toBe(bitwise(bytes, begin, end));
+        }
+    });
+});
+
 describe("parseMeshLoDContainer — minimal valid container", () => {
     it("parses exact metadata and records", () => {
         const { bytes } = buildMinimalContainer();

@@ -84,6 +84,8 @@ describe("_resolveMeshLoDLoadOptions", () => {
     });
 
     it.each([
+        ["yieldAfterMs", { yieldAfterMs: 0 }],
+        ["yieldAfterMs", { yieldAfterMs: Infinity }],
         ["screenSpaceError", { screenSpaceError: 0 }],
         ["screenSpaceError", { screenSpaceError: Number.NaN }],
         ["lodHysteresis", { lodHysteresis: 1 }],
