@@ -309,8 +309,9 @@ describe("MeshLoD runtime registration", () => {
 
         const replacement = createMockDevice();
         Object.assign(engine, { _device: replacement });
-        const create = replacement.createShaderModule.bind(replacement);
-        vi.spyOn(replacement, "createShaderModule")
+        // Bind groups are per batch even when the shader is shared.
+        const create = replacement.createBindGroup.bind(replacement);
+        vi.spyOn(replacement, "createBindGroup")
             .mockImplementationOnce(create)
             .mockImplementationOnce((desc) => {
                 removeMeshLoDFromScene(scene, first);

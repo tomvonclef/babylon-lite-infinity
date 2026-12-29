@@ -624,6 +624,14 @@ has zero tangent columns; otherwise normalization is independent of world
 scale, projection, and viewport size. Production-shader float readbacks compare
 ordinary PBR and MeshLoD over multiple projected sizes and a zero-UV case.
 
+Shader modules are shared across streamed batches on the same device for
+the same tone mapping object and material feature key. Each module caches
+opaque pipelines by render target signature. The material layout is explicit
+and identical across compatible packets. The cache never holds textures,
+uniforms, per-instance buffers or scene references. Device replacement starts
+a new cache. Changing a feature or tone mapping selects a compatible variant
+before the next draw.
+
 ### 13.4 Indirect draw
 
 Each asset/material batch uses one `drawIndirect`, regardless of selected
@@ -640,10 +648,21 @@ reservations at that limit; oversized requirements fail before replacement.
 Transient group-state/selected-list growth uses the already bounded capacity,
 validates all required buffer sizes first, and publishes replacements together.
 
-Each reserved GPU readback belongs to its frame encoder. A frame-scoped
-post-submit hook maps it only after successful submission; cancellation or a
-reset before flush returns the slot immediately. Reset after flush must not
-release a slot whose map is still pending. Aborted frames never exhaust the ring.
+Each render target owns a ring of three staging slots for GPU readback.
+At flush, after both compute passes, pack the control words for all queued
+batches in order using four-byte-aligned copies. Split before a copy would
+exceed the device buffer limit, using another ring for each overflow group.
+If a ring is full, skip its readback without blocking. Map the entire used
+range once after frame submission and deliver each slice to its original
+decoder with its own generation and frame checks. The first byte of a
+control slice need only be word aligned because the mapping starts at zero.
+
+Reset before flush needs no reservation. After flush only frame cancellation
+or map completion releases the slot, even if a new frame has already started.
+Target teardown and device replacement destroy the rings. Individual batch
+removal invalidates that batch's callback without destroying shared storage.
+Tests check cancellation, sharing, offset decoding, device limits, pipeline
+reuse and isolation of material and target variants.
 
 ### 14.1 Frame references
 

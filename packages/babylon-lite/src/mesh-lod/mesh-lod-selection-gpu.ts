@@ -1181,10 +1181,6 @@ export interface MeshLoDGpuBatchState {
     expandBindGroup: GPUBindGroup | null;
     drawVertexCapacity: number;
     boundArena: GPUBuffer | null;
-    // ── Task 7 (GPU streaming) async demand readback ──
-    /** Small ring of MAP_READ staging buffers the control buffer is copied into each
-     *  frame; each entry maps independently so the CPU→GPU→CPU demand loop never stalls. */
-    readbackSlots: MeshLoDReadbackSlot[];
     /** Resident vertex sum per visible instance, recomputed when page residency changes. */
     residentDrawVertexBound: number;
     residentDrawEpoch: number;
@@ -1221,7 +1217,6 @@ export function createMeshLoDGpuBatchState(): MeshLoDGpuBatchState {
         expandBindGroup: null,
         drawVertexCapacity: 0,
         boundArena: null,
-        readbackSlots: [],
         residentDrawVertexBound: 0,
         residentDrawEpoch: -1,
         pendingError: null,
@@ -1252,10 +1247,6 @@ function ensureMeshLoDBatchBuffers(
         state.bindGroup = state.expandBindGroup = null;
         state.instanceCapacity = 0;
         state.drawVertexCapacity = 0;
-        for (const slot of state.readbackSlots) {
-            slot.buffer.destroy();
-        }
-        state.readbackSlots = [];
         state.residentDrawVertexBound = 0;
         state.residentDrawEpoch = -1;
         state.pendingError = null;
@@ -1396,10 +1387,6 @@ export function disposeMeshLoDGpuBatchState(state: MeshLoDGpuBatchState): void {
     state.paramsBuffer?.destroy();
     state.drawVertexBuffer?.destroy();
     state.drawArgsBuffer?.destroy();
-    for (const slot of state.readbackSlots) {
-        slot.buffer.destroy();
-    }
-    state.readbackSlots = [];
     state.residentDrawVertexBound = 0;
     state.residentDrawEpoch = -1;
     state.pendingError = null;
@@ -1419,52 +1406,64 @@ interface MeshLoDReadbackSlot {
     busy: boolean;
 }
 
-/** One queued control-buffer readback: the copy source, its MAP_READ staging slot, and
- *  the decode/apply closure run once the frame submits. */
 interface MeshLoDReadbackJob {
     readonly control: GPUBuffer;
-    readonly slot: MeshLoDReadbackSlot;
     readonly bytes: number;
     readonly apply: (control: Uint32Array) => void;
-    copied: boolean;
-    cancel?: () => void;
 }
 
-/** Reserve a free MAP_READ staging slot from the batch's small ring (growing it up to
- *  {@link READBACK_RING}); returns `null` when every slot still has a map in flight, so
- *  the frame skips the readback rather than stall. */
-function acquireMeshLoDReadbackSlot(engine: EngineContext, state: MeshLoDGpuBatchState, bytes: number): MeshLoDReadbackSlot | null {
-    for (const slot of state.readbackSlots) {
-        if (!slot.busy) {
-            if (slot.buffer.size < bytes) {
-                slot.buffer.destroy();
-                slot.buffer = engine._device.createBuffer({ label: "mesh-lod-readback", size: bytes, usage: BU.MAP_READ | BU.COPY_DST });
-            }
-            slot.busy = true;
-            return slot;
+/** Copy contiguous control records into one target-owned slot. Never wait
+ *  for a busy slot, and never map a copy from an unsubmitted encoder. */
+function stageReadbacks(engine: EngineContext, ring: MeshLoDReadbackSlot[], jobs: MeshLoDReadbackJob[], bytes: number): void {
+    const free = ring.findIndex((slot) => !slot.busy);
+    if (free < 0 && ring.length >= READBACK_RING) {
+        return;
+    }
+    const index = free < 0 ? ring.length : free;
+    const old = ring[index];
+    if (!old || old.buffer.size < bytes) {
+        const buffer = engine._device.createBuffer({ label: "mesh-lod-readback", size: bytes, usage: BU.MAP_READ | BU.COPY_DST });
+        old?.buffer.destroy();
+        ring[index] = { buffer, busy: false };
+    }
+    const slot = ring[index]!;
+    let offset = 0;
+    for (const job of jobs) {
+        engine._currentEncoder.copyBufferToBuffer(job.control, 0, slot.buffer, offset, job.bytes);
+        offset += job.bytes;
+    }
+    addFramePostSubmitHook(
+        engine,
+        "frame",
+        () => {
+            void pumpMeshLoDReadback(slot, jobs, bytes);
+        },
+        () => {
+            slot.busy = false;
         }
-    }
-    if (state.readbackSlots.length >= READBACK_RING) {
-        return null;
-    }
-    const buffer = engine._device.createBuffer({ label: "mesh-lod-readback", size: bytes, usage: BU.MAP_READ | BU.COPY_DST });
-    const slot: MeshLoDReadbackSlot = { buffer, busy: true };
-    state.readbackSlots.push(slot);
-    return slot;
+    );
+    slot.busy = true;
 }
 
-/** Map the staging copy only after the owning frame has actually submitted. */
-async function pumpMeshLoDReadback(job: MeshLoDReadbackJob): Promise<void> {
-    const { slot } = job;
+async function pumpMeshLoDReadback(slot: MeshLoDReadbackSlot, jobs: MeshLoDReadbackJob[], bytes: number): Promise<void> {
     try {
-        await slot.buffer.mapAsync(GPUMapMode.READ, 0, job.bytes);
+        await slot.buffer.mapAsync(GPUMapMode.READ, 0, bytes);
         try {
-            job.apply(new Uint32Array(slot.buffer.getMappedRange(0, job.bytes)));
+            const data = slot.buffer.getMappedRange(0, bytes);
+            let offset = 0;
+            for (const job of jobs) {
+                try {
+                    job.apply(new Uint32Array(data, offset, job.bytes / 4));
+                } catch {
+                    // A failed decoder must not suppress another asset's demand.
+                }
+                offset += job.bytes;
+            }
         } finally {
             slot.buffer.unmap();
         }
     } catch {
-        // Device lost / disposed / destroyed staging — drop this frame's readback.
+        // A retired target or lost device can invalidate the whole mapping.
     } finally {
         slot.busy = false;
     }
@@ -1634,7 +1633,7 @@ interface MeshLoDSelectionJob {
     readonly pass2Steps: MeshLoDComputeStep[];
     /** Async page-demand + diagnostics readback of the control buffer, copied after the
      *  compute passes and mapped once the frame submits (architecture §12.3 step 8). */
-    readonly readback?: MeshLoDReadbackJob;
+    readonly readback: MeshLoDReadbackJob;
 }
 
 function replaySteps(pass: GPUComputePassEncoder, steps: readonly MeshLoDComputeStep[]): void {
@@ -1674,16 +1673,20 @@ export function getMeshLoDUpdateBatch(signature: RenderTargetSignature): MeshLoD
     }
     const jobs: MeshLoDSelectionJob[] = [];
     const disposers = new Set<() => void>();
+    const rings: MeshLoDReadbackSlot[][] = [];
+    let device: GPUDevice | undefined;
+    function releaseRings(): void {
+        for (const ring of rings) {
+            for (const slot of ring) {
+                slot.buffer.destroy();
+            }
+        }
+        rings.length = 0;
+    }
     let count = 0;
     const batch: MeshLoDUpdateBatch = {
         _retired: false,
         reset(): void {
-            for (let i = 0; i < count; i++) {
-                const readback = jobs[i]!.readback;
-                if (readback && !readback.copied) {
-                    readback.cancel?.();
-                }
-            }
             jobs.length = 0;
             count = 0;
         },
@@ -1709,21 +1712,32 @@ export function getMeshLoDUpdateBatch(signature: RenderTargetSignature): MeshLoD
                 replaySteps(expandPass, jobs[i]!.pass2Steps);
             }
             expandPass.end();
-            // Copy each batch's control buffer (page demand + diagnostics) to its MAP_READ
-            // staging slot AFTER the compute passes, then map it once the frame submits
-            // (architecture §12.3 step 8). The async result drives GPU-mode streaming.
-            for (let i = 0; i < count; i++) {
-                const rb = jobs[i]!.readback;
-                if (rb) {
-                    encoder.copyBufferToBuffer(rb.control, 0, rb.slot.buffer, 0, rb.bytes);
-                    rb.copied = true;
-                }
+            // Copy every record before the render pass. One post-submit
+            // map per target normally replaces one map per material batch.
+            if (device !== engine._device) {
+                releaseRings();
+                device = engine._device;
             }
+            let group = 0,
+                bytes = 0;
+            let records: MeshLoDReadbackJob[] = [];
+            for (const job of jobs) {
+                const record = job.readback;
+                if (bytes && bytes + record.bytes > device.limits.maxBufferSize) {
+                    stageReadbacks(engine, (rings[group++] ??= []), records, bytes);
+                    records = [];
+                    bytes = 0;
+                }
+                records.push(record);
+                bytes += record.bytes;
+            }
+            stageReadbacks(engine, (rings[group] ??= []), records, bytes);
             jobs.length = 0;
             count = 0;
         },
         destroy(): void {
             batch.reset();
+            releaseRings();
             batch._retired = true;
             if (_updateBatches?.get(signature) === batch) {
                 _updateBatches.delete(signature);
@@ -1816,24 +1830,10 @@ export function queueMeshLoDGpuSelection(
     const groupWorkgroups = meshLoDDispatchSize(groupInvocations, limits.maxComputeWorkgroupsPerDimension);
     const clusterWorkgroups = meshLoDDispatchSize(clusterInvocations, limits.maxComputeWorkgroupsPerDimension);
 
-    // Reserve a staging slot and build the demand/diagnostics readback for this frame.
-    // Skipped only when every ring slot still has a map in flight.
-    const controlBytes = batchState.controlWords * 4;
-    const readbackBytes = controlBytes;
-    const readbackSlot = acquireMeshLoDReadbackSlot(engine, batchState, readbackBytes);
+    // Capture this binding's version even though mapping is shared.
     const generation = runtime.generation;
     const selectionEpoch = runtime._selectionEpoch;
     const pageCount = assetBuffers.pageCount;
-    const readback: MeshLoDReadbackJob | undefined = readbackSlot
-        ? {
-              control: batchState.controlBuffer!,
-              slot: readbackSlot,
-              bytes: readbackBytes,
-              copied: false,
-              apply: (control) => applyMeshLoDGpuReadback(runtime, batchState, control, pageCount, generation, sourceFrame, selectionEpoch),
-          }
-        : undefined;
-
     const job: MeshLoDSelectionJob = {
         clears: [
             { buffer: batchState.controlBuffer!, offset: CONTROL_COUNT_WORD * 4, size: 4 },
@@ -1855,29 +1855,12 @@ export function queueMeshLoDGpuSelection(
             { pipeline: pipelines.expand, bindGroup: expandBindGroup, indirectBuffer: batchState.controlBuffer!, indirectOffset: 4 },
             { pipeline: pipelines.finalize, bindGroup: expandBindGroup, workgroups: [1, 1, 1] },
         ],
-        readback,
+        readback: {
+            control: batchState.controlBuffer!,
+            bytes: batchState.controlWords * 4,
+            apply: (control) => applyMeshLoDGpuReadback(runtime, batchState, control, pageCount, generation, sourceFrame, selectionEpoch),
+        },
     };
-    if (readback) {
-        const release = (): void => {
-            readback.slot.busy = false;
-        };
-        const unregister = addFramePostSubmitHook(
-            engine,
-            "frame",
-            () => {
-                if (readback.copied) {
-                    void pumpMeshLoDReadback(readback);
-                } else {
-                    release();
-                }
-            },
-            release
-        );
-        readback.cancel = () => {
-            unregister();
-            release();
-        };
-    }
     updateBatch.queue(job);
 
     return {

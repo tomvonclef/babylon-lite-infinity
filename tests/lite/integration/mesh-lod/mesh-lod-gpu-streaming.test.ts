@@ -31,6 +31,7 @@ import {
     PAGE_FLAG_RESIDENT,
     PAGE_STATE_WORDS,
     applyMeshLoDGpuReadback,
+    getMeshLoDUpdateBatch,
     buildPageStateData,
     meshLoDPageDemandBitsOffset,
     meshLoDPageUseOffset,
@@ -247,30 +248,33 @@ describe("MeshLoD GPU streaming — demand readback + adaptive draw growth", () 
         expect(arenaUsedBytes(runtime.gpu.arena)).toBeLessThanOrEqual(runtime.settings.cacheBudgetBytes);
         fences.flat().forEach((retire) => retire());
     });
-    it("returns unflushed reservations on reset and streams after repeated abandoned frames without rebinding", async () => {
+    it("reserves no staging space before flush and streams after repeated abandoned frames without rebinding", async () => {
         harness = await setup();
         for (let attempt = 0; attempt < 4; attempt++) {
             harness.abandon(false, false);
             harness.reset();
-            expect(harness.batchState().readbackSlots.every((slot) => !slot.busy)).toBe(true);
+            expect(harness.encoder.copies).toHaveLength(0);
             harness.abandon();
-            expect(harness.batchState().readbackSlots.every((slot) => !slot.busy)).toBe(true);
+            expect(harness.encoder.copies).toHaveLength(0);
         }
         harness.flush();
         const state = harness.batchState();
-        const slot = state.readbackSlots.find((candidate) => candidate.busy)!;
+        const slot = harness.encoder.copies[0]!.dst;
         const finePageId = harness.runtime.pageRecords.findIndex((page) => !page.pinned);
         const control = syntheticControl(state, finePageId, 2048, { count: 0, visible: 1, triangles: 1, fallback: 0 });
         const mapAsync = vi.fn(async () => undefined);
-        Object.assign(slot.buffer, { mapAsync, getMappedRange: () => control.buffer, unmap: vi.fn() });
+        const unmap = vi.fn();
+        Object.assign(slot, { mapAsync, getMappedRange: () => control.buffer, unmap });
         vi.stubGlobal("GPUMapMode", { READ: 1 });
         expect(mapAsync).not.toHaveBeenCalled();
         harness.reset();
-        expect(slot.busy).toBe(true);
+        expect(unmap).not.toHaveBeenCalled();
         harness.submit();
         await harness.settle();
         expect(mapAsync).toHaveBeenCalledTimes(1);
-        expect(slot.busy).toBe(false);
+        expect(unmap).toHaveBeenCalledTimes(1);
+        harness.flush();
+        expect(harness.encoder.copies.at(-1)!.dst).toBe(slot);
         expect(harness.runtime.gpu.pages[finePageId]!.state).toBe("gpu-resident");
     });
 
@@ -278,10 +282,53 @@ describe("MeshLoD GPU streaming — demand readback + adaptive draw growth", () 
         harness = await setup();
         for (let attempt = 0; attempt < 4; attempt++) {
             harness.abandon(true);
-            expect(harness.batchState().readbackSlots.every((slot) => !slot.busy)).toBe(true);
+            expect(harness.encoder.copies).toHaveLength(attempt + 1);
         }
-        expect(harness.batchState().readbackSlots).toHaveLength(1);
+        expect(new Set(harness.encoder.copies.map((copy) => copy.dst)).size).toBe(1);
     });
+
+    it("maps one packed copy per target, splits at the buffer limit and isolates decoders", async () => {
+        const { engine, encoder } = createMockEngine(createMockDevice(24));
+        const batch = getMeshLoDUpdateBatch({ ...SIG });
+        const decoded: number[] = [];
+        for (const value of [1, 2, 3]) {
+            const control = engine._device.createBuffer({ size: 12, usage: BU.COPY_SRC });
+            engine._device.queue.writeBuffer(control, 0, new Uint32Array([value, 0, 0]));
+            batch.queue({
+                clears: [],
+                pass1Steps: [],
+                pass2Steps: [],
+                readback: {
+                    control,
+                    bytes: 12,
+                    apply: (words) => {
+                        if (value === 1) {
+                            throw new Error("failed decoder");
+                        }
+                        decoded.push(words[0]!);
+                    },
+                },
+            });
+        }
+        batch.flush(engine);
+        const [first, second, third] = encoder.copies;
+        expect(second!.dst).toBe(first!.dst);
+        expect(second!.dstOffset).toBe(12);
+        expect(third!.dst).not.toBe(first!.dst);
+        expect(third!.dstOffset).toBe(0);
+        const mapAsync = vi.fn(async () => undefined);
+        for (const dst of [first!.dst, third!.dst]) {
+            Object.assign(dst, { mapAsync, getMappedRange: () => dst.data.buffer, unmap: vi.fn() });
+        }
+        vi.stubGlobal("GPUMapMode", { READ: 1 });
+        engine._gpuTaskTimerResolve?.(engine._currentEncoder, true);
+        await Promise.resolve();
+        expect(mapAsync).toHaveBeenCalledTimes(2);
+        expect(decoded).toEqual([2, 3]);
+        batch.destroy?.();
+        expect(first!.dst.destroyed && third!.dst.destroyed).toBe(true);
+    });
+
     it("ages only selected fine pages and retires unused GPU-resident pages after the last in-flight fence", async () => {
         harness = await setup({ residencyHoldFrames: 1 });
         const runtime = harness.runtime;

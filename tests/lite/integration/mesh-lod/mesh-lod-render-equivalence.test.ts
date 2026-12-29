@@ -1048,6 +1048,25 @@ describe("MeshLoD render equivalence — one indirect draw per batch key", () =>
         expect(binding.pipeline).toBe(disabled);
     });
 
+    it("shares immutable pipelines across streamed materials, keeping target and culling variants separate", async () => {
+        const mock = createMockEngine();
+        engine = mock.engine;
+        const asset = await loadMeshLoD(engine, statueSource());
+        const shaders = vi.spyOn(mock.device, "createShaderModule");
+        const pipelines = vi.spyOn(mock.device, "createRenderPipeline");
+        const first = await build(asset, createPbrMaterial({ roughnessFactor: 0.5 }), 1);
+        const second = await build(asset, createPbrMaterial({ roughnessFactor: 1 }), 1);
+        const original = first._renderables[0]!.bind(engine, { ...SIG });
+        expect(second._renderables[0]!.bind(engine, { ...SIG }).pipeline).toBe(original.pipeline);
+        expect(pipelines).toHaveBeenCalledTimes(1);
+        expect(shaders).toHaveBeenCalledTimes(1);
+        expect(second._renderables[0]!.bind(engine, { ...SIG, _sampleCount: 4 }).pipeline).not.toBe(original.pipeline);
+        const third = await build(asset, createPbrMaterial({ doubleSided: true }), 1);
+        expect(third._renderables[0]!.bind(engine, { ...SIG }).pipeline).not.toBe(original.pipeline);
+        expect(pipelines).toHaveBeenCalledTimes(3);
+        expect(shaders).toHaveBeenCalledTimes(2);
+    });
+
     it.each(["cpu", "gpu"] as const)("reuses each target's buffers when render tasks rebind (%s)", async (selectionMode) => {
         const mock = createMockEngine();
         engine = mock.engine;

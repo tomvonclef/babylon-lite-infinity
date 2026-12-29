@@ -51,6 +51,7 @@ import {
 import type { MeshLoDShaderFeatures } from "./pbr-mesh-lod-compose.js";
 import type * as PbrFog from "./pbr-fog-wgsl.js";
 import { composeMeshLoDWgsl, meshLoDShaderKey } from "./pbr-mesh-lod-compose.js";
+import type { ToneMapping } from "./tone-mapping.js";
 import { StandardToneMapping } from "./tone-mapping.js";
 import { meshLoDClusterDebugAttr, meshLoDConeDebugAttr, meshLoDDebugModeCode, meshLoDPageRequestCode, meshLoDPageResidencyCode } from "./pbr-mesh-lod-debug.js";
 import { _rightHanded } from "#coordinate-system";
@@ -146,13 +147,11 @@ interface MeshLoDBatchPacket {
     features: MeshLoDShaderFeatures;
     readonly textures: MeshLoDMaterialTextures;
     readonly environment: EnvironmentTextures | null;
-    shaderModule: GPUShaderModule;
-    shaderKey: string;
+    variant: MeshLoDVariant;
     readonly bindGroupLayout: GPUBindGroupLayout;
     /** CPU-path group-1 bind group. Rebuilt make-before-break when the draw-vertex
      *  buffer grows to hold streamed refinement. */
     bindGroup: GPUBindGroup;
-    readonly pipelines: Map<string, GPURenderPipeline>;
     /** Draw-vertex stream buffer. Grows (make-before-break) past the coarse bound as
      *  fine pages stream in and selection refines. */
     drawVertexBuffer: GPUBuffer;
@@ -251,6 +250,39 @@ function meshLoDBindGroupLayout(engine: EngineContext, hasIbl: boolean): GPUBind
     });
 }
 
+// Share only immutable GPU state. A mask identifies shader features, while
+// the tone mapping object distinguishes custom algorithms with equal IDs.
+interface MeshLoDVariant {
+    readonly key: string;
+    readonly toneMapping: ToneMapping | undefined;
+    readonly module: GPUShaderModule;
+    readonly pipelines: Map<string, GPURenderPipeline>;
+}
+let variants: WeakMap<GPUDevice, WeakMap<object, Map<string, MeshLoDVariant>>> | undefined;
+
+function getVariant(device: GPUDevice, features: MeshLoDShaderFeatures, toneMapping: ToneMapping | undefined): MeshLoDVariant {
+    variants ??= new WeakMap();
+    let byTone = variants.get(device);
+    if (!byTone) {
+        byTone = new WeakMap();
+        variants.set(device, byTone);
+    }
+    const owner = toneMapping ?? device;
+    let byKey = byTone.get(owner);
+    if (!byKey) {
+        byKey = new Map();
+        byTone.set(owner, byKey);
+    }
+    const key = meshLoDShaderKey(features, toneMapping);
+    let variant = byKey.get(key);
+    if (!variant) {
+        const module = device.createShaderModule({ label: `mesh-lod-${key}`, code: composeMeshLoDWgsl(features, toneMapping) });
+        variant = { key, toneMapping, module, pipelines: new Map() };
+        byKey.set(key, variant);
+    }
+    return variant;
+}
+
 function getPipeline(engine: EngineContext, packet: MeshLoDBatchPacket, sig: RenderTargetSignature, scene: SceneContext, material: PbrMaterialProps): GPURenderPipeline {
     if (scene.fog && !packet.fog) {
         throw createMeshLoDError("MLOD_INVALID_OPTION", "configure MeshLoD fog before registering the scene");
@@ -261,13 +293,11 @@ function getPipeline(engine: EngineContext, packet: MeshLoDBatchPacket, sig: Ren
         packet.features = { ...packet.features, hasSpecularAA, fog };
     }
     const toneMapping = scene.imageProcessing?.toneMappingEnabled ? (scene.imageProcessing.toneMapping ?? StandardToneMapping) : undefined;
-    const shaderKey = meshLoDShaderKey(packet.features, toneMapping);
-    if (packet.shaderKey !== shaderKey) {
-        packet.shaderModule = engine._device.createShaderModule({ label: `mesh-lod-${shaderKey}`, code: composeMeshLoDWgsl(packet.features, toneMapping) });
-        packet.shaderKey = shaderKey;
+    if (packet.variant.toneMapping !== toneMapping || packet.variant.key !== meshLoDShaderKey(packet.features, toneMapping)) {
+        packet.variant = getVariant(engine._device, packet.features, toneMapping);
     }
-    const key = `${targetSignatureKey(sig)}:${shaderKey}`;
-    const cached = packet.pipelines.get(key);
+    const key = targetSignatureKey(sig);
+    const cached = packet.variant.pipelines.get(key);
     if (cached) {
         return cached;
     }
@@ -276,13 +306,13 @@ function getPipeline(engine: EngineContext, packet: MeshLoDBatchPacket, sig: Ren
     const pipeline = device.createRenderPipeline({
         label: "mesh-lod",
         layout,
-        vertex: { module: packet.shaderModule, entryPoint: "vs", buffers: [] },
-        fragment: sig._colorFormat ? { module: packet.shaderModule, entryPoint: "fs", targets: [{ format: sig._colorFormat }] } : undefined,
+        vertex: { module: packet.variant.module, entryPoint: "vs", buffers: [] },
+        fragment: sig._colorFormat ? { module: packet.variant.module, entryPoint: "fs", targets: [{ format: sig._colorFormat }] } : undefined,
         depthStencil: sig._depthStencilFormat ? { format: sig._depthStencilFormat, depthCompare: sig._depthCompare ?? REVERSE_DEPTH_COMPARE, depthWriteEnabled: true } : undefined,
         multisample: { count: sig._sampleCount },
         primitive: { topology: "triangle-list", cullMode: packet.features.doubleSided ? "none" : "back", frontFace: _rightHanded ? "cw" : "ccw" },
     });
-    packet.pipelines.set(key, pipeline);
+    packet.variant.pipelines.set(key, pipeline);
     return pipeline;
 }
 
@@ -619,19 +649,14 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
 
         const bindGroupLayout = meshLoDBindGroupLayout(engine, features.hasIbl);
         const toneMapping = _scene.imageProcessing?.toneMappingEnabled ? (_scene.imageProcessing.toneMapping ?? StandardToneMapping) : undefined;
-        const shaderKey = meshLoDShaderKey(shaderFeatures, toneMapping);
-        const shaderModule = device.createShaderModule({ label: `mesh-lod-${shaderKey}`, code: composeMeshLoDWgsl(shaderFeatures, toneMapping) });
-
         const packet: MeshLoDBatchPacket = {
             features: shaderFeatures,
             fog,
             textures,
             environment,
-            shaderModule,
-            shaderKey,
+            variant: getVariant(device, shaderFeatures, toneMapping),
             bindGroupLayout,
             bindGroup: buildBindGroup(engine, bindGroupLayout, textures, drawVertexBuffer, instanceBuffer, runtime.gpu.arena.buffer, materialUbo, environment),
-            pipelines: new Map(),
             drawVertexBuffer,
             instanceBuffer,
             indirectBuffer,
