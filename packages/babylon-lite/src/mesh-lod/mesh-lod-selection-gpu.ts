@@ -17,6 +17,7 @@
 
 import type { Vec3 } from "../math/types.js";
 import { BU } from "../engine/gpu-flags.js";
+import type { Camera } from "../camera/camera.js";
 import type { EngineContext } from "../engine/engine.js";
 import { retireGpuResources, runGpuResourceCallbacks } from "../engine/gpu-resource-retirement.js";
 import { addFramePostSubmitHook } from "../engine/frame-post-submit.js";
@@ -1487,7 +1488,7 @@ async function pumpMeshLoDReadback(slot: MeshLoDReadbackSlot, jobs: MeshLoDReadb
  *  frame references + diagnostics). A selected cut that cannot fit the device is
  *  reported on the next synchronous update. A stale readback (disposed asset, or a
  *  generation bump from disposal/device recovery) is dropped. Exported as the internal
- *  test seam that stands in for the real mapAsync resolution. */
+ *  test seam that stands in for the real mapAsync resolution. Returns a vertex count only for an accepted readback. */
 export function applyMeshLoDGpuReadback(
     runtime: MeshLoDAssetRuntime,
     state: MeshLoDGpuBatchState,
@@ -1496,7 +1497,7 @@ export function applyMeshLoDGpuReadback(
     generation: number,
     sourceFrame = runtime.frameIndex,
     selectionEpoch = runtime._selectionEpoch
-): void {
+): number | undefined {
     const snapshot = runtime._frameSnapshots.get(state);
     if (
         runtime.disposed ||
@@ -1535,6 +1536,7 @@ export function applyMeshLoDGpuReadback(
         const diag = runtime.diagnostics as { renderedTriangleCount: number; selectedMeshletCount: number };
         diag.renderedTriangleCount = decoded.renderedTriangleCount;
         diag.selectedMeshletCount = decoded.selectedClusterCount;
+        return decoded.renderedTriangleCount * 3;
     }
 }
 
@@ -1551,6 +1553,8 @@ export interface MeshLoDGpuFrameParams {
     readonly orthographicHeight?: number;
     /** Column-major view-projection for frustum-plane extraction. */
     readonly viewProjection: ArrayLike<number>;
+    /** Extra distance outside each normalized plane when retaining a selection. */
+    readonly frustumMargin?: number;
     /** Enable frustum culling (GPU render path); `false` disables it (planeCount = 0). */
     readonly frustumCull: boolean;
     /** Disable for double-sided materials. */
@@ -1576,7 +1580,7 @@ function writeSelectionParams(
         f[i * 4] = p[0];
         f[i * 4 + 1] = p[1];
         f[i * 4 + 2] = p[2];
-        f[i * 4 + 3] = p[3];
+        f[i * 4 + 3] = p[3] + (planes[i] ? (frame.frustumMargin ?? 0) : 0);
     }
     f[24] = frame.cameraPos[0];
     f[25] = frame.cameraPos[1];
@@ -1774,6 +1778,7 @@ export function getMeshLoDUpdateBatch(signature: RenderTargetSignature): MeshLoD
 /** Result handed to the render binding after selection + expansion are queued: the
  *  buffers the indirect draw consumes. */
 export interface MeshLoDGpuSelectionHandles {
+    readonly directVertices?: number;
     readonly controlBuffer: GPUBuffer;
     readonly selectedBuffer: GPUBuffer;
     readonly drawVertexBuffer: GPUBuffer;
@@ -1795,7 +1800,8 @@ export function queueMeshLoDGpuSelection(
     instanceState: MeshLoDGpuInstanceState,
     batchState: MeshLoDGpuBatchState,
     instances: readonly MeshLoDGpuInstanceInput[],
-    frame: MeshLoDGpuFrameParams
+    frame: MeshLoDGpuFrameParams,
+    camera?: Camera
 ): MeshLoDGpuSelectionHandles | null {
     if (batchState.pendingError && batchState.device === engine._device) {
         throw batchState.pendingError;
@@ -1837,7 +1843,22 @@ export function queueMeshLoDGpuSelection(
     ensureMeshLoDBatchBuffers(engine, batchState, instanceState.capacity, drawVertexCapacity, assetBuffers);
     meshLoDDispatchSize(batchState.selectedCapacity, limits.maxComputeWorkgroupsPerDimension);
     ensureMeshLoDBindGroup(engine, batchState, pipelines, assetBuffers, instanceState, runtime.gpu.arena.buffer);
-    writeSelectionParams(batchState, assetBuffers, instanceCount, instanceState.wordsPerInstance, frame);
+    // Reuse skips compute, never page holds, residency sync or camera-relative uploads.
+    const selection = camera && runtime._reuseSelection?.(batchState, instances, frame, camera, sourceFrame);
+    const handles = {
+        controlBuffer: batchState.controlBuffer!,
+        selectedBuffer: batchState.selectedBuffer!,
+        drawVertexBuffer: batchState.drawVertexBuffer!,
+        drawArgsBuffer: batchState.drawArgsBuffer!,
+        instanceBuffer: instanceState.instanceBuffer!,
+        selectedCapacity: batchState.selectedCapacity,
+        instanceCount,
+        directVertices: selection?.vertices,
+    };
+    if (selection?.keep) {
+        return handles;
+    }
+    writeSelectionParams(batchState, assetBuffers, instanceCount, instanceState.wordsPerInstance, selection?.frame ?? frame);
     engine._device.queue.writeBuffer(batchState.paramsBuffer!, 0, batchState.paramsBytes, 0, PARAMS_BYTES);
 
     const bindGroup = batchState.bindGroup!;
@@ -1877,18 +1898,15 @@ export function queueMeshLoDGpuSelection(
         readback: {
             control: batchState.controlBuffer!,
             bytes: batchState.controlWords * 4,
-            apply: (control) => applyMeshLoDGpuReadback(runtime, batchState, control, pageCount, generation, sourceFrame, selectionEpoch),
+            apply: (control) => {
+                const vertices = applyMeshLoDGpuReadback(runtime, batchState, control, pageCount, generation, sourceFrame, selectionEpoch);
+                // The closure only updates its own selection, even after a later dispatch.
+                if (selection && vertices !== undefined) {
+                    selection.vertices = vertices;
+                }
+            },
         },
     };
     updateBatch.queue(job);
-
-    return {
-        controlBuffer: batchState.controlBuffer!,
-        selectedBuffer: batchState.selectedBuffer!,
-        drawVertexBuffer: batchState.drawVertexBuffer!,
-        drawArgsBuffer: batchState.drawArgsBuffer!,
-        instanceBuffer: instanceState.instanceBuffer!,
-        selectedCapacity: batchState.selectedCapacity,
-        instanceCount,
-    };
+    return handles;
 }

@@ -38,6 +38,7 @@ import {
 import { decodeMeshLoDPage, getMeshLoDPageDecoder } from "./mesh-lod-page-decoder.js";
 import type { DecodedMeshLoDPage } from "./mesh-lod-page-decoder.js";
 import type { MeshoptDecoderModule } from "../loader-gltf/meshopt-decode.js";
+import type { MeshLoDReuse } from "./mesh-lod-selection-reuse.js";
 import type { MeshLoDGpuAssetBuffers, MeshLoDGpuSelectedPair } from "./mesh-lod-selection-gpu.js";
 import type { MeshLoDPageDemand, MeshLoDRequestScheduler, MeshLoDSchedulerTimers } from "./mesh-lod-scheduler.js";
 import { createMeshLoDRequestScheduler, disposeMeshLoDRequestScheduler, schedulerQueuedCount, submitMeshLoDDemand } from "./mesh-lod-scheduler.js";
@@ -271,6 +272,8 @@ export interface MeshLoDAssetRuntime {
     frameIndex: number;
     /** @internal Invalidates readbacks recorded under a different CPU/GPU selection mode. */
     _selectionEpoch: number;
+    /** @internal Optional per-binding selection policy. */
+    _reuseSelection?: MeshLoDReuse;
     /** @internal Feature-owned per-producer streaming observations; entries expire when a
      *  producer stops contributing to rendered frames. */
     _frameSnapshots: Map<object, MeshLoDFrameSnapshot>;

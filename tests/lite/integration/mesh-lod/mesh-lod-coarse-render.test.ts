@@ -11,6 +11,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadMeshLoD, createMeshLoDInstance, addMeshLoDToScene, removeMeshLoDFromScene, setMeshLoDSelectionMode } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod.js";
+import { enableMeshLoDSelectionReuse } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-selection-reuse.js";
+import { CONTROL_TRIANGLE_WORD, type MeshLoDUpdateBatch, type MeshLoDGpuBatchState } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-selection-gpu.js";
 import { addMeshLoDInstanceToScene } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-scene.js";
 import { buildMeshLoDBatchRenderable } from "../../../../packages/babylon-lite/src/material/pbr/pbr-mesh-lod-renderable.js";
 import { _setMeshLoDPageDecoder } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-page-decoder.js";
@@ -85,6 +87,128 @@ beforeEach(() => {
 });
 afterEach(() => {
     _setMeshLoDPageDecoder(null);
+});
+
+describe("Optional MeshLoD GPU selection reuse", () => {
+    async function setup(floating = false) {
+        const asset = await loadMeshLoD(engine, statueSource(), { selectionMode: "gpu" });
+        enableMeshLoDSelectionReuse(asset);
+        const scene = await buildScene(asset, engine, {} as PbrMaterialProps, 1);
+        const binding = scene._renderables[0]!.bind(engine, { ...SIG });
+        const batch = binding._updateBatches![0] as MeshLoDUpdateBatch;
+        const jobs = vi.spyOn(batch, "queue");
+        const camera = fakeCamera();
+        camera._useFloatingOrigin = floating;
+        const context = { ...CONTEXT, _camera: camera };
+        const draw = vi.fn();
+        const pass = { ...createMockRenderPass(), draw };
+        const step = (submit = true) => {
+            batch.reset();
+            binding.update!(context);
+            binding.draw(pass as unknown as GPURenderPassEncoder, engine);
+            engine._finishOptionalFrame!(submit);
+        };
+        function count(index: number, triangles: number) {
+            const { readback } = jobs.mock.calls[index]![0];
+            const words = new Uint32Array(readback.bytes / 4);
+            words[CONTROL_TRIANGLE_WORD] = triangles;
+            readback.apply(words);
+        }
+        for (let i = 0; i < 6; i++) {
+            step();
+        }
+        expect(jobs).toHaveBeenCalledTimes(6);
+        return { asset, jobs, step, count, pass, context, instance: scene._meshLoDRegistry!.batches[0]!.instances[0]! };
+    }
+
+    it("draws only the matching readback directly, retains page holds and refreshes on camera movement", async () => {
+        const { asset, count, step, jobs, pass, context } = await setup();
+        count(4, 10);
+        step();
+        expect(pass.indirectDraws).toHaveLength(7);
+        expect(pass.draw).not.toHaveBeenCalled();
+        count(5, 7);
+        const eye = context._camera.worldMatrix as unknown as Float32Array;
+        eye[12] = 0.1;
+        const page = asset._runtime.gpu.pages[0]!,
+            refs = page.frameRefCount;
+        step();
+        expect(page.frameRefCount).toBe(refs + 1);
+        expect(jobs).toHaveBeenCalledTimes(6);
+        expect(pass.draw).toHaveBeenCalledWith(21);
+        eye[12] = 5;
+        step();
+        expect(jobs).toHaveBeenCalledTimes(7);
+        expect(pass.indirectDraws).toHaveLength(8);
+        count(6, 0);
+        step();
+        expect(pass.draw).toHaveBeenCalledTimes(1);
+        expect(pass.indirectDraws).toHaveLength(8);
+    });
+
+    it("updates relative instance translations while reusing the selection", async () => {
+        const { step, count, jobs, pass, context, asset } = await setup(true);
+        count(5, 1);
+        const state = [...asset._runtime._frameSnapshots.keys()][0] as MeshLoDGpuBatchState;
+        const buffer = state.boundInstances as unknown as MockBuffer;
+        const positions = new Float32Array(buffer.data.buffer);
+        const initial = positions[12]!;
+        (context._camera.worldMatrix as unknown as Float32Array)[12] = 0.125;
+        step();
+        expect(jobs).toHaveBeenCalledTimes(6);
+        expect(pass.draw).toHaveBeenCalledWith(3);
+        expect(positions[12]).toBe(initial - 0.125);
+    });
+
+    it("retries a skipped readback after twelve frames and rejects the late count", async () => {
+        const { step, count, jobs, pass } = await setup();
+        for (let i = 0; i < 12; i++) {
+            step();
+        }
+        expect(jobs).toHaveBeenCalledTimes(6);
+        step();
+        count(5, 42);
+        step();
+        expect(jobs).toHaveBeenCalledTimes(7);
+        expect(pass.draw).not.toHaveBeenCalled();
+    });
+
+    it.each(["turn", "zoom", "resize", "hidden", "mode", "threshold", "abort", "residency"])("refreshes a settled selection after %s", async (change) => {
+        const { asset, step, count, jobs, pass, instance, context } = await setup();
+        count(5, 4);
+        step();
+        expect(pass.draw).toHaveBeenCalledWith(12);
+        if (change === "turn") {
+            (context._camera.worldMatrix as unknown as Float32Array)[0] = -1;
+        }
+        if (change === "zoom") {
+            context._camera.fov /= 2;
+        }
+        if (change === "resize") {
+            context.targetWidth++;
+        }
+        if (change === "hidden") {
+            instance.visible = false;
+            step();
+            instance.visible = true;
+        }
+        if (change === "mode") {
+            setMeshLoDSelectionMode(asset, "cpu");
+            setMeshLoDSelectionMode(asset, "gpu");
+        }
+        if (change === "threshold") {
+            instance.screenSpaceError = 2;
+        }
+        if (change === "abort") {
+            step(false);
+        }
+        if (change === "residency") {
+            asset._runtime.gpu.pages[0]!.arenaOffset += 4;
+        }
+        step();
+        expect(jobs).toHaveBeenCalledTimes(7);
+        expect(pass.indirectDraws).toHaveLength(7);
+    });
 });
 
 describe("MeshLoD coarse indirect rendering", () => {

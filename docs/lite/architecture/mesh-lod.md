@@ -273,6 +273,31 @@ normals, changing their slot identity or clearing hysteresis. A stationary
 camera reuses the normal version gates. Switching back to an absolute view
 restores absolute translations.
 
+### Selection reuse
+
+`enableMeshLoDSelectionReuse(asset: MeshLoDAsset): void` installs a GPU-only policy from
+`mesh-lod-selection-reuse.ts`. It adapts the Sunsphere Explorer 1.48.0 patch. Calling
+it again resets the policy. Without it the renderer continues selecting every frame.
+
+- Keep one record per draw binding in a weak map. Select for six consecutive updates
+  after changes to residency (including page offsets), generation, selection mode,
+  debug view, projection, viewport, thresholds, membership, visibility or transforms.
+  A gap or aborted frame also breaks the sequence. CPU selection is unchanged.
+- Expand perspective selection by 1.25 on both screen axes, add four metres to normalized
+  plane offsets, and disable cone rejection for these selections. Use the real camera for
+  drawing and error scaling. Recompute beyond four metres of travel, 4% of distance to
+  the nearest instance (five metre minimum), or 70% of the smaller extra half-angle.
+  Orthographic views refresh on rotation. This is an opt-in approximation for slow
+  cameras in metre-scale scenes. A fast turn can cost more than ordinary selection.
+- Even on reuse, update camera-relative instance data, protect resident pages until
+  submission drains, and carry forward demand. A fresh selection uses indirect drawing.
+  Only its own accepted, non-overflowing GPU readback can supply a direct draw count
+  (three vertices per triangle). Zero vertices skip the draw. Retry selection after
+  twelve waiting frames. Invalidate recorded bundles when the direct count changes
+  or drawing switches between direct and indirect.
+- Test with the repository's MeshLoD fixture and mock device. Exercise changing views,
+  instances, late counts, dropped readbacks, empty draws, page holds and mode switches.
+
 ### Dynamic registration
 
 - `addMeshLoDToScene(scene: SceneContext, instance: MeshLoDInstance): void`

@@ -5,7 +5,7 @@
  *  unlit fragment pipeline (WGSL in `pbr-mesh-lod-compose.ts`), the fixed v1 group-1
  *  bind group, fallback textures for absent guaranteed channels, per-frame CPU
  *  selection + expansion of pinned clusters into a draw-vertex stream, and one
- *  `drawIndirect` per material/hierarchy batch. The generic renderer only ever sees
+ *  draw per material/hierarchy batch (indirect until an optional reused selection has a confirmed count). The generic renderer only ever sees
  *  an ordinary opaque `Renderable`; no WGSL, pipeline, or bind-group code leaks out
  *  of `material/pbr`. Imported only through the MeshLoD scene path — no module-level
  *  side effects, so non-MeshLoD scenes fetch none of it. */
@@ -179,6 +179,7 @@ interface MeshLoDBatchPacket {
     /** Per-frame resolved binding + indirect buffer the draw closure consumes. */
     activeBindGroup: GPUBindGroup | null;
     activeIndirectBuffer: GPUBuffer | null;
+    directVertices?: number;
     dispose(fenced?: boolean): void;
 }
 
@@ -385,8 +386,9 @@ function ensureCpuInstanceCapacity(engine: EngineContext, batch: MeshLoDSceneBat
 
 /** The opaque render bundle bakes both resources, so a mode switch or buffer
  *  replacement must re-record it before the next draw. */
-function setActiveDraw(engine: EngineContext, packet: MeshLoDBatchPacket, bindGroup: GPUBindGroup | null, indirectBuffer: GPUBuffer | null): void {
-    if (packet.activeBindGroup !== bindGroup || packet.activeIndirectBuffer !== indirectBuffer) {
+function setActiveDraw(engine: EngineContext, packet: MeshLoDBatchPacket, bindGroup: GPUBindGroup | null, indirectBuffer: GPUBuffer | null, directVertices?: number): void {
+    if (packet.activeBindGroup !== bindGroup || packet.activeIndirectBuffer !== indirectBuffer || packet.directVertices !== directVertices) {
+        packet.directVertices = directVertices;
         packet.activeBindGroup = bindGroup;
         packet.activeIndirectBuffer = indirectBuffer;
         invalidateRenderBundles(engine);
@@ -545,7 +547,16 @@ function updatePacketGpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet
     const runtime = batch.asset._runtime;
     packet.gpuInstanceState ??= createMeshLoDGpuInstanceState(runtime.groups.length);
     packet.gpuBatchState ??= createMeshLoDGpuBatchState();
-    const handles = queueMeshLoDGpuSelection(engine, updateBatch, runtime, packet.gpuInstanceState, packet.gpuBatchState, batch.instances, buildGpuFrame(batch, camera, context));
+    const handles = queueMeshLoDGpuSelection(
+        engine,
+        updateBatch,
+        runtime,
+        packet.gpuInstanceState,
+        packet.gpuBatchState,
+        batch.instances,
+        buildGpuFrame(batch, camera, context),
+        camera
+    );
     if (!handles) {
         setActiveDraw(engine, packet, null, null);
         return;
@@ -564,7 +575,7 @@ function updatePacketGpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet
         packet.gpuBoundDrawVertices = handles.drawVertexBuffer;
         packet.gpuBoundInstances = handles.instanceBuffer;
     }
-    setActiveDraw(engine, packet, packet.gpuBindGroup, handles.drawArgsBuffer);
+    setActiveDraw(engine, packet, packet.gpuBindGroup, handles.drawArgsBuffer, handles.directVertices);
 }
 
 /** Dispatch the per-frame update to the CPU reference or GPU production path. A disposed
@@ -762,7 +773,13 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
                             return 0;
                         }
                         pass.setBindGroup(1, passPacket.activeBindGroup);
-                        pass.drawIndirect(passPacket.activeIndirectBuffer, 0);
+                        if (passPacket.directVertices === undefined) {
+                            pass.drawIndirect(passPacket.activeIndirectBuffer, 0);
+                        } else if (passPacket.directVertices > 0) {
+                            pass.draw(passPacket.directVertices);
+                        } else {
+                            return 0;
+                        }
                         return 1;
                     },
                     _updateBatches: [updateBatch],

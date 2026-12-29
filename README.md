@@ -18,6 +18,31 @@ The fork retains Babylon Lite's [Apache 2.0 license](LICENSE).
 
 🤝 **[Contributing](CONTRIBUTING.md)** — How to add scenes, tests, and contribute code
 
+## What changes from Babylon Lite?
+
+This comparison uses **@babylonjs/lite 1.48.0**, the version installed by Knox3D. Both engines support WebGPU, shared MeshLoD instances and per-asset geometry streaming.
+
+| During travel | Babylon Lite 1.48.0 | Babylon-Lite-Infinity |
+| --- | --- | --- |
+| Enter a new block | After scene registration, an instance can join an existing live asset/material batch. | A new asset/material pair can also build and start drawing while the scene runs. |
+| Leave a block | Removing an instance stops its draws. The empty batch stays in the scene. | The last removal retires the empty batch behind a GPU fence. The application can reuse or dispose of its asset. |
+| Travel far from the origin | The engine supports a floating origin, but MeshLoD rejects it. | MeshLoD selection and drawing use camera-relative positions with high-precision matrices. Keep source vertices local to each block. |
+| Load pinned geometry | Page decoding has no configurable time slice. | `loadMeshLoD` accepts `yieldAfterMs` to let the browser run between pages. A single page can exceed the interval. |
+| Draw a settled view | Each visible GPU batch selects detail and draws indirectly each frame. | Opt in with `enableMeshLoDSelectionReuse(asset)` to keep a stable selection and draw its confirmed vertex count directly. |
+
+Infinity also skips GPU selection for fully hidden batches, groups readbacks, reuses compatible render pipelines and speeds up CRC32C checks. Geometry still decodes on the main thread.
+
+For slow cameras in metre-scale worlds, call `enableMeshLoDSelectionReuse(asset)` after loading and before the first draw. The selector includes extra geometry around the view so that small movements can reuse it. This trades some extra triangles and a small delay in detail changes for fewer GPU dispatches. The default remains per-frame selection. See [selection reuse](docs/lite/architecture/mesh-lod.md#selection-reuse) for limits.
+
+Run the standalone MeshLoD checks after installing dependencies. The tests use local assets and a mock GPU to verify streaming, selection, direct draws and resource lifetimes. No city download or application checkout is required.
+
+```sh
+pnpm test:unit tests/lite/unit/mesh-lod
+pnpm test:integration tests/lite/integration/mesh-lod
+```
+
+The [Knox3D preview](https://github.com/tomvonclef/knox3d/tree/codex/babylon-block-streaming/experiments/block-streaming) supplies the moving window, predictive loading, shared downloads and textures, city budget, terrain fallback and performance counters. Applications using the fork choose their own policies.
+
 ## Prerequisites
 
 - **Node.js** 22.13+, 24.x, or 26+ (Vitest 5 no longer supports Node 20; CI runs Node 22)
