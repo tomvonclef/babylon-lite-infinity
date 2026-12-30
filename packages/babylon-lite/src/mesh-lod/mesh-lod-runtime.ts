@@ -375,6 +375,7 @@ async function prepareCoarseResidency(
     const arena = createMeshLoDArena(engine, settings.cacheCapacityBytes, pinnedBytes);
 
     let residentPageCount = 0;
+    let yielded = false;
     try {
         for (let id = 0; id < parsed.pageRecords.length; id++) {
             throwIfAborted(signal);
@@ -384,9 +385,17 @@ async function prepareCoarseResidency(
                 continue; // Fine pages stay unrequested until streaming.
             }
             // Keep each page atomic. The initial slice includes metadata parsing.
-            if (settings.yieldAfterMs && performance.now() - sliceStart >= settings.yieldAfterMs) {
-                const scheduler = (globalThis as typeof globalThis & { scheduler?: { yield?: () => Promise<void> } }).scheduler;
-                await (scheduler?.yield?.() ?? new Promise<void>((resolve) => setTimeout(resolve, 0)));
+            const budget = settings.yieldAfterMs;
+            const elapsed = budget && performance.now() - sliceStart;
+            if (budget && elapsed >= budget) {
+                // A chain of prioritized continuations can delay the next frame.
+                const scheduler = globalThis.scheduler;
+                if ((yielded || elapsed >= 2 * budget) && scheduler?.postTask) {
+                    await scheduler.postTask(() => undefined, { priority: "user-visible" });
+                } else {
+                    await (scheduler?.yield?.() ?? new Promise<void>((resolve) => setTimeout(resolve, 0)));
+                }
+                yielded = true;
                 throwIfAborted(signal);
                 if (engine._device !== device) {
                     throw createMeshLoDError("MLOD_DEVICE_RECOVERY", "device changed while loading pinned pages", { pageId: id });

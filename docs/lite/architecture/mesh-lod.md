@@ -237,7 +237,14 @@ For large blocks, pass `{ yieldAfterMs: 4 }` to `loadMeshLoD` to share the
 main thread during bootstrap. This optional slice length must be finite and
 positive. The first slice starts just before parsing. Before each pinned
 page, the loader checks elapsed time and yields to the browser if the
-slice has expired, using `scheduler.yield()` or a zero-delay timer.
+slice has expired. A first expiry below twice the requested slice uses
+`scheduler.yield()`. If the elapsed time reaches twice the slice, or this
+load has already yielded, the loader prefers a fresh `scheduler.postTask`
+at `user-visible` priority. This gives other work a turn between pages
+when repeated continuations would otherwise run together. The pressure
+signal is elapsed wall time, including any wait for decoder initialization.
+Each load starts fresh. Without `postTask` the loader keeps using
+`scheduler.yield()`, with a zero-delay timer if that is unavailable.
 Parsing and each page's validation, decode and upload run to completion,
 so the time limit is approximate. After a yield, cancellation or device
 replacement destroys the unfinished arena and rejects the load with

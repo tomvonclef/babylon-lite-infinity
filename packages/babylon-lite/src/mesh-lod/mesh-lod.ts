@@ -60,7 +60,8 @@ export interface MeshLoDLoadOptions {
     readonly maxConcurrentRequests?: number;
     readonly retryCount?: number;
     readonly retryDelaysMs?: readonly number[];
-    /** Optional positive time slice in milliseconds for yielding before pinned pages during bootstrap. */
+    /** Optional positive time slice in milliseconds before pinned pages during bootstrap.
+     *  Repeated or double-length slices prefer a fresh user-visible browser task. */
     readonly yieldAfterMs?: number;
     readonly selectionMode?: MeshLoDSelectionMode;
     readonly request?: MeshLoDRequestOptions;
