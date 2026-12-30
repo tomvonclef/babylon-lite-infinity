@@ -78,7 +78,7 @@ export async function createMeshLoDPbrProbe(
         arenaFloats.set(positions.subarray(vertex * 3, vertex * 3 + 3), vertex * 6);
     }
     const arenaBuffer = upload(arena, GPUBufferUsage.STORAGE, "probe-arena");
-    const drawBuffer = upload(new Uint32Array([0, 0, 0, 0, 6, 0, 0, 0, 12, 0, 0, 0]), GPUBufferUsage.STORAGE, "probe-draw-vertices");
+    const drawBuffer = upload(new Uint32Array([0, 0, 6, 0, 12, 0]), GPUBufferUsage.STORAGE, "probe-draw-vertices");
     const instances = new Float32Array(INSTANCE_WORDS);
     packInstanceRecord(instances, new Uint32Array(instances.buffer), 0, identity, true, 0);
     const instanceBuffer = upload(instances, GPUBufferUsage.STORAGE, "probe-instances");
@@ -86,7 +86,7 @@ export async function createMeshLoDPbrProbe(
     const meshMaterialUbo = upload(meshMaterial, GPUBufferUsage.UNIFORM, "probe-mlod-material");
     const meshLayout = device.createBindGroupLayout({
         entries: [
-            { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+            { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
             ...[1, 3, 5, 7].flatMap((binding): GPUBindGroupLayoutEntry[] => [
                 { binding, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
                 { binding: binding + 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },

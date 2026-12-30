@@ -55,10 +55,9 @@ misc: vec4<f32>,
 @group(1) @binding(6) var ormSampler: sampler;
 @group(1) @binding(7) var emissiveTexture: texture_2d<f32>;
 @group(1) @binding(8) var emissiveSampler: sampler;
-struct DrawVertex { data: vec4<u32> };
 struct InstanceRecord { world: mat4x4<f32>, n0: vec4<f32>, n1: vec4<f32>, n2: vec4<f32>, pad: vec4<f32> };
 @group(1) @binding(9) var<storage, read> arena: array<u32>;
-@group(1) @binding(10) var<storage, read> drawVertices: array<DrawVertex>;
+@group(1) @binding(10) var<storage, read> drawVertices: array<u32>;
 @group(1) @binding(11) var<storage, read> instances: array<InstanceRecord>;
 struct VOut {
 @builtin(position) clipPos: vec4<f32>,
@@ -71,9 +70,10 @@ struct VOut {
 
 const VERTEX_MAIN = `fn octSign(x: f32) -> f32 { return select(-1.0, 1.0, x >= 0.0); }
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> VOut {
-let rec = drawVertices[vi].data;
-let base = rec.x;
-let instId = rec.z;
+let debug = material.misc.y != 0.0;
+let rec = vi * select(2u, 4u, debug);
+let base = drawVertices[rec];
+let instId = drawVertices[rec + 1u];
 let w0 = arena[base];
 let w1 = arena[base + 1u];
 let w2 = arena[base + 2u];
@@ -100,8 +100,10 @@ out.clipPos = scene.viewProjection * world4;
 let nmat = mat3x3<f32>(inst.n0.xyz, inst.n1.xyz, inst.n2.xyz);
 out.worldNormal = nmat * nrm;
 out.uv = uv;
-out.clusterId = rec.y;
-out.dbgAttr = rec.w;
+if (debug) {
+out.clusterId = drawVertices[rec + 2u];
+out.dbgAttr = drawVertices[rec + 3u];
+}
 return out;
 }`;
 

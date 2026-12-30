@@ -33,6 +33,12 @@ export function meshLoDDebugModeCode(view: MeshLoDDebugView): number {
     }
 }
 
+/** `u32` words per draw vertex: arena vertex offset and instance slot. A debug view
+ *  adds the cluster ID and its attribute. The shaders derive the same stride. */
+export function meshLoDDrawWords(debugMode: number): number {
+    return debugMode ? 4 : 2;
+}
+
 /** Page-residency colour code: 0 gray (unavailable), 1 green (resident),
  *  2 yellow (pinned coarse), 3 red (terminal failure). */
 export function meshLoDPageResidencyCode(pinned: boolean, state: MeshLoDPageState): number {

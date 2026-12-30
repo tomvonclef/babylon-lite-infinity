@@ -93,8 +93,25 @@ describe("MeshLoD GPU expansion model", () => {
         });
         expect(result.vertexCount).toBe(3);
         expect(result.overflow).toBe(false);
-        // localVertex k → word offset k * VERTEX_WORDS; clusterId 0; slot 0; flags 0.
-        expect(Array.from(result.drawVertices.slice(0, 12))).toEqual([0 * VERTEX_WORDS, 0, 0, 0, 1 * VERTEX_WORDS, 0, 0, 0, 2 * VERTEX_WORDS, 0, 0, 0]);
+        // localVertex k → word offset k * VERTEX_WORDS; slot 0.
+        expect(Array.from(result.drawVertices.slice(0, 6))).toEqual([0 * VERTEX_WORDS, 0, 1 * VERTEX_WORDS, 0, 2 * VERTEX_WORDS, 0]);
+    });
+
+    it("adds the cluster and its attribute to each record only in a debug view", () => {
+        const input = {
+            selected: [{ clusterId: 1, instanceId: 2 }],
+            clusters: packClusters([cluster(), cluster({ groupId: 7 })]),
+            pageState: pageState(),
+            arena: tinyArena([2, 0, 1]),
+            instances: instances([-1, -1, -1]),
+            drawVertexCapacity: 3,
+        };
+        const plain = runMeshLoDGpuExpansion(input).drawVertices;
+        const debug = runMeshLoDGpuExpansion({ ...input, debugMode: 3 }).drawVertices;
+        expect([plain.length, debug.length]).toEqual([6, 12]);
+        for (let vertex = 0; vertex < 3; vertex++) {
+            expect([...debug.slice(vertex * 4, vertex * 4 + 4)]).toEqual([...plain.slice(vertex * 2, vertex * 2 + 2), 1, 7]);
+        }
     });
 
     it("retains RH-to-LH cluster winding order", () => {
@@ -106,7 +123,7 @@ describe("MeshLoD GPU expansion model", () => {
             instances: instances([-1, -1, -1]),
             drawVertexCapacity: 16,
         });
-        expect(Array.from(result.drawVertices.slice(0, 12))).toEqual([2 * VERTEX_WORDS, 0, 2, 0, 0 * VERTEX_WORDS, 0, 2, 0, 1 * VERTEX_WORDS, 0, 2, 0]);
+        expect(Array.from(result.drawVertices.slice(0, 6))).toEqual([2 * VERTEX_WORDS, 2, 0 * VERTEX_WORDS, 2, 1 * VERTEX_WORDS, 2]);
     });
 
     it("normalizes opposite determinant signs in one draw and updates a runtime reflection", () => {
@@ -123,7 +140,7 @@ describe("MeshLoD GPU expansion model", () => {
                 instances: data,
                 drawVertexCapacity: 12,
             });
-        const offsets = (vertices: Uint32Array) => Array.from(vertices).filter((_, word) => word % 4 === 0);
+        const offsets = (vertices: Uint32Array) => Array.from(vertices).filter((_, word) => word % 2 === 0);
         expect(offsets(expand().drawVertices)).toEqual([0, 6, 12, 12, 6, 0, 0, 12, 6, 12, 0, 6]);
         data.set(instances([1]), 0);
         expect(offsets(expand().drawVertices)).toEqual([0, 12, 6, 12, 0, 6, 0, 12, 6, 12, 0, 6]);
@@ -156,7 +173,7 @@ describe("MeshLoD GPU expansion model", () => {
         });
         expect(result.overflow).toBe(true);
         expect(result.vertexCount).toBe(0);
-        expect(result.drawVertices.length).toBe(2 * 4);
+        expect(result.drawVertices.length).toBe(2 * 2);
     });
 });
 
