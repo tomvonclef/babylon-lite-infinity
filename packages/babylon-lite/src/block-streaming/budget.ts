@@ -33,7 +33,8 @@ export function plan<T>(
             break;
         }
         const { key, source, sourceBytes, placementBytes } = rank.block;
-        if (failedKeys.has(key) || failedSources.has(source) || (rank.tier === 2 && !predictions)) {
+        const predicted = rank.tier === 2 && !rank.held;
+        if (failedKeys.has(key) || failedSources.has(source) || (predicted && !predictions)) {
             continue;
         }
         const live = sources.get(source);
@@ -54,7 +55,7 @@ export function plan<T>(
         }
         counts.set(source, count + 1);
         target.set(key, rank);
-        if (rank.tier === 2) {
+        if (predicted) {
             predictions--;
         }
     }

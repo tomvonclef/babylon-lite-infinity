@@ -249,10 +249,13 @@ An oblique camera can overestimate visibility. A false positive costs work,
 while a false negative can leave a hole. An optional future refinement can use
 a tighter volume without changing the ownership protocol.
 
-For each view ID, remember only the preceding focus and timestamp. Derive velocity
+For each view ID, remember only the preceding focus, timestamp and lead. Derive velocity
 from the last two valid samples. On first sight, explicit jump, nonpositive time
 delta, a gap over 200 ms or a movement longer than the configured maximum lead,
-use zero lead. A removed ID loses its history. Stop extrapolating when stationary.
+use zero lead. A removed ID loses its history. Input can arrive less often than
+frames, for example at 60 Hz on a 120 Hz display. If the focus has not moved, keep the
+last lead and its timestamp, so that the next velocity covers the whole interval. Stop
+extrapolating 200 ms after the last movement.
 Compute the lead vector as velocity times `leadSeconds`, clamped by vector length.
 Zero `maxPredictions`, horizon or maximum distance disables the sweep, including
 expansion of the query. Warm and retention bands remain active.
@@ -284,7 +287,9 @@ Cap each view's emissions at `maxCandidates`, including duplicates. A further
 attempt sets `truncated` and returns false. At most `maxViews * maxCandidates`
 records enter the union. Report truncation as incomplete coverage even when all
 known blocks are resident. After ranking, keep at most `maxPlacements` admitted
-records, of which at most `maxPredictions` can be priority 2. Never start a new
+records, of which at most `maxPredictions` can be priority 2. Placements already
+eligible for priority 3 do not count toward that limit, so turning back toward them
+does not unload them to meet it. Never start a new
 request just to fill the retention band. Release waiting placements there so they cannot hold a reservation indefinitely. Empty views release everything.
 
 For C emitted candidates, V views and A live or draining placements, the target is
@@ -679,7 +684,7 @@ when implementing the corresponding module.
 
 | Suite | Required cases and assertions |
 | --- | --- |
-| `tests/lite/unit/block-streaming/window.test.ts` | Compare ranked keys to brute force at negative coordinates, exact edges, diagonal misses, stationary views, reversals, jumps and gaps. Permute view order, share keys, remove a view, overflow the candidate cap and reject inconsistent descriptors before mutation. |
+| `tests/lite/unit/block-streaming/window.test.ts` | Compare ranked keys to brute force at negative coordinates, exact edges, diagonal misses, stationary views, input slower than the frame rate, reversals into the retention band, jumps and gaps. Permute view order, share keys, remove a view, overflow the candidate cap and reject inconsistent descriptors before mutation. |
 | `tests/lite/unit/block-streaming/budget.test.ts` | Replay the 22 MiB example and account for HTTP 200 on a late range request. Cancel before and after staging. Test zero costs, oversized first item, safe integer overflow and release of the last copy. Assert the charge equation and all caps after every transition over a long synthetic trip. |
 | `tests/lite/unit/block-streaming/stream.test.ts` | Transfer the only reservation, churn 10,000 users on a stalled preparation, resolve two stages out of order, cancel one then both, re-enter during drain, return late success, reject after abort, time out and explicitly retry. Check one preparation per generation, no stale publication, exact cleanup order and zero references after repeated disposal. |
 | `tests/lite/unit/block-streaming/pacing.test.ts` | Exercise threshold boundaries, clamped horizons, partial timing samples, pause and recovery, active I/O timeout and disposal with pending uploads and no next tick, post-disposal upload rejection, oversized progress, a visible request behind speculative work and an on-demand host with no camera motion. |

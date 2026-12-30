@@ -5,11 +5,15 @@ export interface Rank<T> {
     tier: number;
     score: number;
     tie: number;
+    /** Already staged and inside a view's retention band. */
+    held: boolean;
 }
 
 export interface Sample {
     focus: BlockPoint;
     time: number;
+    delta: [number, number, number];
+    horizon: number;
 }
 
 export function check(ok: boolean, field: string): void {
@@ -96,11 +100,11 @@ export function windowDemand<T, S, P>(
         const { id, focus, bounds: box } = view;
         check(typeof id === "string" && !!id && !next.has(id) && point(focus), "view");
         bounds(box);
-        next.set(id, { focus: [...focus], time: frame.nowMs });
         const prior = history.get(id);
         const dt = prior ? (frame.nowMs - prior.time) / 1000 : 0;
-        const delta: [number, number, number] = [0, 0, 0];
-        let horizon = 0;
+        let time = frame.nowMs,
+            delta: [number, number, number] = [0, 0, 0],
+            horizon = 0;
         if (prior && dt > 0 && dt <= 0.2 && !view.jump && o.maxPredictions && o.leadSeconds && (frame.intervalMs ?? 0) <= 200) {
             const length = Math.hypot(focus[0] - prior.focus[0], focus[1] - prior.focus[1], focus[2] - prior.focus[2]);
             if (length > 0 && length <= o.maxLeadDistance) {
@@ -108,8 +112,12 @@ export function windowDemand<T, S, P>(
                 for (let i = 0; i < 3; i++) {
                     delta[i] = (focus[i]! - prior.focus[i]!) * (horizon / dt);
                 }
+            } else if (!length && prior.horizon) {
+                // Input can arrive less often than frames. Keep the last lead until it expires.
+                ({ time, delta, horizon } = prior);
             }
         }
+        next.set(id, { focus: [...focus], time, delta, horizon });
         const min: [number, number, number] = [...box.min],
             max: [number, number, number] = [...box.max];
         for (let i = 0; i < 3; i++) {
@@ -144,6 +152,7 @@ export function windowDemand<T, S, P>(
                     old = previous?.block ?? active?.block;
                 check(!old || (old.source === source && same(old.bounds.min, b.min) && same(old.bounds.max, b.max)), "placement conflict");
                 const distance = gap(box.min, box.max, b);
+                const held = previous?.held || (!!active && active.state !== "draining" && active.state !== "waiting" && distance <= o.retainDistance ** 2);
                 let tier = 4,
                     score = distance;
                 if (distance === 0) {
@@ -156,12 +165,15 @@ export function windowDemand<T, S, P>(
                     if (t !== Infinity) {
                         tier = 2;
                         score = t * horizon;
-                    } else if (active && active.state !== "draining" && active.state !== "waiting" && distance <= o.retainDistance ** 2) {
+                    } else if (held) {
                         tier = 3;
                     }
                 }
+                if (previous) {
+                    previous.held = held;
+                }
                 if (!previous || tier < previous.tier || (tier === previous.tier && score < previous.score)) {
-                    keys.set(key, { block, tier, score, tie: active?.state === "resident" ? 0 : active ? 1 : 2 });
+                    keys.set(key, { block, tier, score, held, tie: active?.state === "resident" ? 0 : active ? 1 : 2 });
                 }
                 return true;
             });
