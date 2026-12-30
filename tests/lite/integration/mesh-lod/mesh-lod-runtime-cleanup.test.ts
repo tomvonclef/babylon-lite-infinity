@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as format from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-format.js";
 import { loadMeshLoD } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod.js";
 import { _recoverMeshLoDAsset } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-runtime.js";
 import { _setMeshLoDPageDecoder } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-page-decoder.js";
@@ -35,27 +36,121 @@ describe("MeshLoD arena cleanup", () => {
         expect(device.writes).toHaveLength(3);
     });
 
-    it.each(["abort", "replace device"])("releases an unfinished arena after yielding (%s)", async (action) => {
+    it("posts a fresh task on a double overrun and resets pressure for the next asset", async () => {
         const { engine, device } = createMockEngine();
-        const controller = new AbortController();
+        const pause = vi.fn(() => Promise.resolve());
+        const postTask = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("scheduler", { yield: pause, postTask });
+        let now = 0,
+            step = 8;
+        vi.spyOn(performance, "now").mockImplementation(() => (now += step));
+        await loadMeshLoD(engine, source(), { yieldAfterMs: 4 });
+        expect(postTask).toHaveBeenCalledWith(expect.any(Function), { priority: "user-visible" });
+        expect(pause).not.toHaveBeenCalled();
+        step = 4;
+        await loadMeshLoD(engine, source(), { yieldAfterMs: 4 });
+        expect(pause).toHaveBeenCalledOnce();
+        expect(postTask).toHaveBeenCalledOnce();
+        expect(device.writes).toHaveLength(2);
+    });
+
+    it("breaks a chain of continuations without changing the pinned uploads", async () => {
+        const { engine, device } = createMockEngine();
+        const bytes = source();
+        const parsed = format.parseMeshLoDContainer(new Uint8Array(bytes));
+        // Feed the validated page twice to exercise a second slice in this load.
+        vi.spyOn(format, "parseMeshLoDContainer").mockReturnValueOnce({ ...parsed, pageRecords: [...parsed.pageRecords, ...parsed.pageRecords] });
+        const pause = vi.fn(() => Promise.resolve());
+        const postTask = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("scheduler", { yield: pause, postTask });
         let now = 0;
         vi.spyOn(performance, "now").mockImplementation(() => ++now);
-        vi.stubGlobal("scheduler", {
-            yield() {
-                if (action === "abort") {
-                    controller.abort();
-                } else {
-                    (engine as unknown as { _device: MockDevice })._device = createMockDevice();
-                }
-                return Promise.resolve();
-            },
-        });
-        await expect(loadMeshLoD(engine, source(), { signal: controller.signal, yieldAfterMs: 1 })).rejects.toMatchObject({
-            code: action === "abort" ? "MLOD_ABORTED" : "MLOD_DEVICE_RECOVERY",
-        });
-        expect(device.buffers[0]!.destroyed).toBe(true);
-        expect(device.writes).toHaveLength(0);
+        await loadMeshLoD(engine, bytes, { yieldAfterMs: 1 });
+        expect(pause).toHaveBeenCalledBefore(postTask);
+        expect(postTask).toHaveBeenCalledOnce();
+        expect(device.writes).toHaveLength(2);
     });
+
+    it("checks each pinned page once, in the slice that decodes it", async () => {
+        const { engine, device } = createMockEngine();
+        const bytes = source();
+        const parsed = format.parseMeshLoDContainer(new Uint8Array(bytes));
+        const parse = vi.spyOn(format, "parseMeshLoDContainer").mockReturnValueOnce({ ...parsed, pageRecords: [...parsed.pageRecords, ...parsed.pageRecords] });
+        const steps: string[] = [];
+        const crc32c = format.crc32c;
+        vi.spyOn(format, "crc32c").mockImplementation((...args) => {
+            steps.push("check");
+            return crc32c(...args);
+        });
+        vi.stubGlobal("scheduler", { postTask: () => Promise.resolve(steps.push("yield")) });
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => (now += 2));
+        await loadMeshLoD(engine, bytes, { yieldAfterMs: 1 });
+        // The parser leaves the check to the decoder, so nothing scans all the pages at once.
+        expect(parse).toHaveBeenCalledWith(expect.any(Uint8Array), true);
+        expect(steps).toEqual(["yield", "check", "yield", "check"]);
+        expect(device.writes).toHaveLength(2);
+    });
+
+    it("yields before rejecting a corrupt pinned payload and destroys the arena without uploading", async () => {
+        const { engine, device } = createMockEngine();
+        const { decoder, modes } = createFillDecoder();
+        _setMeshLoDPageDecoder(decoder);
+        const { bytes, layout } = buildMinimalContainer();
+        const payload = layout.pageDataOffset + format.STORED_PAGE_HEADER_SIZE;
+        bytes[payload] = bytes[payload]! ^ 1;
+
+        const pause = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("scheduler", { yield: pause });
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => ++now);
+
+        await expect(loadMeshLoD(engine, bytes.buffer as ArrayBuffer, { yieldAfterMs: 1 })).rejects.toMatchObject({
+            code: "MLOD_PAGE_INTEGRITY",
+            pageId: 0,
+            byteOffset: layout.pageDataOffset,
+        });
+        expect(pause).toHaveBeenCalledOnce();
+        expect(modes).toHaveLength(0);
+        expect(device.writes).toHaveLength(0);
+        expect(device.buffers[0]!.destroyed).toBe(true);
+    });
+
+    it("keeps the timer fallback without a browser scheduler", async () => {
+        const { engine, device } = createMockEngine();
+        vi.stubGlobal("scheduler", undefined);
+        const timer = vi.spyOn(globalThis, "setTimeout");
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => (now += 2));
+        await loadMeshLoD(engine, source(), { yieldAfterMs: 1 });
+        expect(timer).toHaveBeenCalledWith(expect.any(Function), 0);
+        expect(device.writes).toHaveLength(1);
+    });
+
+    it.each(["yield", "postTask"].flatMap((method) => ["abort", "replace device"].map((action) => ({ method, action }))))(
+        "releases an unfinished arena after $method ($action)",
+        async ({ method, action }) => {
+            const { engine, device } = createMockEngine();
+            const controller = new AbortController();
+            let now = 0;
+            vi.spyOn(performance, "now").mockImplementation(() => (now += method === "postTask" ? 2 : 1));
+            vi.stubGlobal("scheduler", {
+                [method]() {
+                    if (action === "abort") {
+                        controller.abort();
+                    } else {
+                        (engine as unknown as { _device: MockDevice })._device = createMockDevice();
+                    }
+                    return Promise.resolve();
+                },
+            });
+            await expect(loadMeshLoD(engine, source(), { signal: controller.signal, yieldAfterMs: 1 })).rejects.toMatchObject({
+                code: action === "abort" ? "MLOD_ABORTED" : "MLOD_DEVICE_RECOVERY",
+            });
+            expect(device.buffers[0]!.destroyed).toBe(true);
+            expect(device.writes).toHaveLength(0);
+        }
+    );
 
     it("destroys the arena when pinned decoding fails", async () => {
         const decoder: MeshoptDecoderModule = {
@@ -85,6 +180,32 @@ describe("MeshLoD arena cleanup", () => {
         await expect(loadMeshLoD(engine, source(), { signal: controller.signal })).rejects.toMatchObject({ code: "MLOD_ABORTED" });
         expect(device.buffers).toHaveLength(1);
         expect(device.buffers[0]!.destroyed).toBe(true);
+    });
+
+    it("shares a fetched bootstrap with the page cache but copies pages out of a caller's file", async () => {
+        const { engine } = createMockEngine();
+        const file = source();
+        const fetch = async (_: unknown, init?: RequestInit): Promise<Response> => {
+            const [start, end] = /(\d+)-(\d+)/.exec(new Headers(init!.headers).get("Range")!)!.slice(1).map(Number) as [number, number];
+            const last = Math.min(end, file.byteLength - 1);
+            return new Response(file.slice(start, last + 1), { status: 206, headers: { "Content-Range": `bytes ${start}-${last}/${file.byteLength}` } });
+        };
+        const fetched = (await loadMeshLoD(engine, "https://cdn.test/a.mlod", { request: { fetch } }))._runtime;
+        expect(fetched.cpuPageCache.entries.get(0)!.bytes.buffer).toBe(fetched.coarseBytes.buffer);
+
+        const owned = (await loadMeshLoD(engine, file))._runtime;
+        const encoded = owned.cpuPageCache.entries.get(0)!.bytes;
+        expect(encoded.buffer.byteLength).toBe(owned.pageRecords[0]!.storedBytes);
+        // The caller can reuse their buffer and the asset still survives losing the device.
+        new Uint8Array(file).fill(0);
+        for (const runtime of [fetched, owned]) {
+            const lost = runtime.gpuDevice;
+            const replacement = createMockDevice();
+            (engine as unknown as { _device: MockDevice })._device = replacement;
+            _recoverMeshLoDAsset(engine, runtime);
+            expect(replacement.writes).toHaveLength(1);
+            (engine as unknown as { _device: unknown })._device = lost;
+        }
     });
 
     it("destroys an incomplete recovery arena when pinned bytes are unavailable", async () => {

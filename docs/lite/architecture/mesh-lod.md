@@ -28,8 +28,7 @@ allocation stays the same. To bound memory across the world, the application
 must also limit how many assets it retains and account for textures and other
 resources outside these page caches.
 
-The [block streaming proposal](block-streaming.md) describes a separate, optional
-scheduler for these decisions. Its reservation model accounts for shared assets
+The optional [block scheduler](block-streaming.md) manages these decisions using the application's bounds and byte estimates. Its reservation model accounts for shared assets
 and retained batch capacity across placements.
 
 ## 2. Supported materials
@@ -161,8 +160,20 @@ The reader computes reflected CRC32C by slicing eight bytes at a time.
 At first use it builds eight 256-entry tables (8 KiB total). A range can
 start at any byte of the supplied view. Each step folds two little-endian
 words into the checksum and the original byte loop handles any tail.
-The parser and decoder each verify the bytes they consume, including
-when a loader yields between those checks.
+Keep the tables, the reads and the running value signed. The same loop with
+unsigned values ran at half the speed in Node 22 and Chromium 153 (1.05 GB/s
+instead of 2.13 GB/s on an Apple M3), probably because they can leave V8's
+32-bit integer range. Only the returned checksum is unsigned.
+
+The parser verifies the header, directory and metadata sections, and by
+default every page present in the supplied bytes. `loadMeshLoD` calls
+`parseMeshLoDContainer(bytes, true)` to leave the pinned pages' checksums to
+`decodeMeshLoDPage`, which verifies each page immediately before reading it.
+Every pinned page is still checked before upload, but in its own slice
+instead of in one scan of the whole bootstrap. The parser continues to check
+pinned page framing, and the checksum and framing of any fine pages in a
+complete file. A corrupt pinned page rejects the load with
+`MLOD_PAGE_INTEGRITY`, its page ID and its file offset, and destroys the arena.
 
 Hierarchy, group, and cluster sphere centers must contain only finite float32
 values, and their radii must be finite and nonnegative. Metadata parsing rejects
@@ -219,7 +230,12 @@ suffix, so each primitive retains its own material and transform.
 
 ## 7. Range loading and coarse bootstrap
 
-`mesh-lod-range-source.ts` requests bytes `0-65535` first, then at most one
+The loader requests bytes `0-65535` first by default. Set
+`request.initialRangeBytes` to a safe integer of at least 65536 to cover
+a larger known prefix in one request. Servers may clamp the end to EOF.
+Bytes beyond the declared bootstrap extent in a partial response are
+discarded and may later need downloading again, so choose a size supported
+by the dataset and transport. The loader makes at most one
 continuation through the declared bootstrap extent. It validates the
 `Content-Range`, body length, file size, and identity encoding on `206`;
 a complete `200` response is retained rather than downloaded repeatedly.
@@ -233,7 +249,14 @@ For large blocks, pass `{ yieldAfterMs: 4 }` to `loadMeshLoD` to share the
 main thread during bootstrap. This optional slice length must be finite and
 positive. The first slice starts just before parsing. Before each pinned
 page, the loader checks elapsed time and yields to the browser if the
-slice has expired, using `scheduler.yield()` or a zero-delay timer.
+slice has expired. A first expiry below twice the requested slice uses
+`scheduler.yield()`. If the elapsed time reaches twice the slice, or this
+load has already yielded, the loader prefers a fresh `scheduler.postTask`
+at `user-visible` priority. This gives other work a turn between pages
+when repeated continuations would otherwise run together. The pressure
+signal is elapsed wall time, including any wait for decoder initialization.
+Each load starts fresh. Without `postTask` the loader keeps using
+`scheduler.yield()`, with a zero-delay timer if that is unavailable.
 Parsing and each page's validation, decode and upload run to completion,
 so the time limit is approximate. After a yield, cancellation or device
 replacement destroys the unfinished arena and rejects the load with
@@ -498,7 +521,18 @@ than the pinned allocation.
 
 The encoded-byte cache defaults to 64 MiB; pinned bytes remain retained
 for device recovery. Fine cached bytes may be evicted independently of
-GPU page residency. Decoded staging bytes are not held indefinitely.
+GPU page residency.
+
+Avoid holding the same bytes twice. After a range load, the pinned entries are
+views of the bootstrap that the runtime already retains. A fine range read
+owns its buffer, so the cache keeps it as is. Pages from a complete file are
+copied out instead: a small view would otherwise keep the whole file alive,
+and an `ArrayBuffer` source belongs to the caller, who may change or transfer it.
+
+All pages decode into one reused 256 KiB buffer. The decoder clears the padding
+around the two streams, and the result is valid only until the next decode.
+`commitPage` uploads it and copies the local indices for CPU expansion before
+returning. Keep that sequence synchronous.
 
 ## 12. GPU data and passes
 
@@ -841,6 +875,9 @@ Alexandre Tokovinine under CC BY 4.0.
 PR CI runs the Node-hosted `lite-integration` Vitest project alongside unit
 tests, so loader, streaming, shared-lifetime, recovery, and render-equivalence
 regressions gate changes without requiring local visual or performance tests.
+The loader test corrupts a pinned page's payload while preserving its framing.
+When the first slice expires, the loader must yield before reporting the checksum
+failure, skip the codec and GPU upload, and destroy the unfinished arena.
 Bounded metadata mutations abort on any attempted checksum scan into an invalid
 span. Shared ordinary-PBR/MeshLoD texture tests cover both selection modes,
 target retirement, instance-buffer growth, and fenced, idempotent batch teardown.

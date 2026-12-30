@@ -40,6 +40,8 @@ export type MeshLoDDebugView = "none" | "meshlet-id" | "lod-depth" | "selected-g
 
 /** Per-request fetch overrides applied to every range request for one asset. */
 export interface MeshLoDRequestOptions {
+    /** First URL range in bytes, at least 65536 (default). Prefer a known coarse prefix to avoid fetching unused fine pages. */
+    readonly initialRangeBytes?: number;
     readonly fetch?: typeof globalThis.fetch;
     readonly headers?: HeadersInit;
     readonly credentials?: RequestCredentials;
@@ -58,7 +60,8 @@ export interface MeshLoDLoadOptions {
     readonly maxConcurrentRequests?: number;
     readonly retryCount?: number;
     readonly retryDelaysMs?: readonly number[];
-    /** Optional positive time slice in milliseconds for yielding before pinned pages during bootstrap. */
+    /** Optional positive time slice in milliseconds before pinned pages during bootstrap.
+     *  Repeated or double-length slices prefer a fresh user-visible browser task. */
     readonly yieldAfterMs?: number;
     readonly selectionMode?: MeshLoDSelectionMode;
     readonly request?: MeshLoDRequestOptions;
@@ -197,6 +200,10 @@ function resolveSelectionMode(mode: MeshLoDSelectionMode | undefined): MeshLoDSe
  *  the `@internal` tag strips it from the trimmed public declarations. Runs fully
  *  before any network work, so invalid options reject without loading the runtime. */
 export function _resolveMeshLoDLoadOptions(options?: MeshLoDLoadOptions): MeshLoDEffectiveSettings {
+    const initial = options?.request?.initialRangeBytes;
+    if (initial !== undefined && (!Number.isSafeInteger(initial) || initial < 65536)) {
+        throw invalidOption("request.initialRangeBytes", "a safe integer >= 65536", initial);
+    }
     const screenSpaceError = resolveFinitePositive(options?.screenSpaceError, DEFAULT_SCREEN_SPACE_ERROR, "screenSpaceError");
 
     let lodHysteresis = DEFAULT_LOD_HYSTERESIS;

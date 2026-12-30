@@ -1,6 +1,6 @@
 # Streaming a large world in Babylon-Lite-Infinity
 
-**Design proposal · no new runtime API is available yet**
+**Experimental API available from the package root**
 
 A camera should be able to travel indefinitely through a bounded working set. Doubling
 the length of a trip should not double the number of objects, requests, cache entries
@@ -9,14 +9,14 @@ number of views and the chosen quality still determine whether a given view fits
 
 Today [MeshLoD](mesh-lod.md) can add and retire batches in a running scene, share
 an asset's geometry pages and render relative to the eye. The [current example](../../../README.md#streaming-a-block)
-loads one block. This proposal puts the reusable decisions **between blocks** in
+loads one block. The scheduler handles decisions **between blocks** in
 an optional Infinity module. It preserves the current API and per-asset page scheduler.
 
 ## 1. Boundaries
 
 | Owner | Responsibility |
 | --- | --- |
-| Infinity block streaming, proposed | Keep a bounded set of placements, predict demand, reconcile candidates, share source loads, reserve bytes, pace optional uploads, cancel work and expose counters. |
+| Infinity block streaming | Keep a bounded set of placements, predict demand, reconcile candidates, share source loads, reserve bytes, pace optional uploads, cancel work and expose counters. |
 | Infinity renderer, existing | Register instances, choose geometry detail, stream pages, bind materials, render and retire resources behind submission fences. |
 | Content producer, for example Knox3D | Publish immutable content versions, bounds, stable source identifiers, cost inputs, geometry, textures and optional coarse coverage. No game loop. |
 | Application, for example Sunsphere Explorer | Supply a bounded spatial query, cameras and quality policy. Load the chosen formats, place instances in the right scenes, update shadows, supply fallback coverage and manage gameplay. |
@@ -50,7 +50,7 @@ application partitions the device allowance between them. V1 has no process-wide
 registry, persistent disk cache, page-format changes, new shaders or automatic
 changes to resolution, geometry, error thresholds or collision data.
 
-## 2. Proposed public contract
+## 2. Public contract
 
 Export named functions and types from the existing package root. Keep stream state
 plain, with internal fields marked `@internal`. Operations live in functions. Adapter
@@ -93,6 +93,7 @@ export interface BlockOptions<T, S, P> {
     readonly maxPredictions: number
     readonly maxSourcesLoading: number
     readonly maxPlacementsLoading: number
+    readonly useSpareUploadBudget?: boolean
     readonly prepare: (block: BlockCandidate<T>, signal: AbortSignal,
         upload: (bytes: number, submit: () => void, cancel?: AbortSignal) => Promise<void>) => Promise<S>
     readonly stage: (block: BlockCandidate<T>, source: S, signal: AbortSignal) => Promise<P>
@@ -100,6 +101,7 @@ export interface BlockOptions<T, S, P> {
     readonly remove: (placement: P) => void
     readonly release: (source: S) => void
     readonly query: (query: BlockQuery, emit: (block: BlockCandidate<T>) => boolean) => void
+    readonly onError?: (error: unknown, block: BlockCandidate<T>) => void
     readonly wake?: () => void
 }
 export interface BlockFrame {
@@ -247,10 +249,13 @@ An oblique camera can overestimate visibility. A false positive costs work,
 while a false negative can leave a hole. An optional future refinement can use
 a tighter volume without changing the ownership protocol.
 
-For each view ID, remember only the preceding focus and timestamp. Derive velocity
+For each view ID, remember only the preceding focus, timestamp and lead. Derive velocity
 from the last two valid samples. On first sight, explicit jump, nonpositive time
 delta, a gap over 200 ms or a movement longer than the configured maximum lead,
-use zero lead. A removed ID loses its history. Stop extrapolating when stationary.
+use zero lead. A removed ID loses its history. Input can arrive less often than
+frames, for example at 60 Hz on a 120 Hz display. If the focus has not moved, keep the
+last lead and its timestamp, so that the next velocity covers the whole interval. Stop
+extrapolating 200 ms after the last movement.
 Compute the lead vector as velocity times `leadSeconds`, clamped by vector length.
 Zero `maxPredictions`, horizon or maximum distance disables the sweep, including
 expansion of the query. Warm and retention bands remain active.
@@ -264,7 +269,7 @@ Take the best priority across all views and deduplicate by placement key.
 | 0 | Intersects the current view | Minimum squared distance from focus to candidate box |
 | 1 | Box gap from the view is at most `warmDistance` | Minimum squared box gap |
 | 2 | Moving view intersects it during this sweep | Earliest entry in seconds |
-| 3 | Already active or pending and within `retainDistance` | Minimum squared box gap |
+| 3 | Staging, staged or resident and within `retainDistance` | Minimum squared box gap |
 
 Box gap is Euclidean distance using the nonnegative separation on each axis.
 To compute entry time, start with `[0,1]`. On each axis intersect this interval with
@@ -282,8 +287,10 @@ Cap each view's emissions at `maxCandidates`, including duplicates. A further
 attempt sets `truncated` and returns false. At most `maxViews * maxCandidates`
 records enter the union. Report truncation as incomplete coverage even when all
 known blocks are resident. After ranking, keep at most `maxPlacements` admitted
-records, of which at most `maxPredictions` can be priority 2. Never start a new
-request just to fill the retention band. Empty views release everything.
+records, of which at most `maxPredictions` can be priority 2. Placements already
+eligible for priority 3 do not count toward that limit, so turning back toward them
+does not unload them to meet it. Never start a new
+request just to fill the retention band. Release waiting placements there so they cannot hold a reservation indefinitely. Empty views release everything.
 
 For C emitted candidates, V views and A live or draining placements, the target is
 O(C log C + A + V) work, O(C + A + V) scheduler memory and a bounded upload queue.
@@ -351,7 +358,11 @@ continues to use the existing renderer path. Budget separately for
    the existing watermark if retaining that source. Charge the first target user
    for the full retained capacity. Skip a candidate that would exceed either
    limit and continue scanning. This allows a smaller block to use the remainder.
-   A source with no target users can be retired completely.
+   If even the first user cannot fit a retained peak but can fit from cold,
+   plan that source at its cold cost and mark the old allocation for full
+   retirement. Never hand a ticket across that boundary. A draining stage
+   keeps the real charge until it settles. Do not start new background
+   work while visible admission is blocked by that cleanup.
 2. Identify shared sources with both departing and incoming users before
    removing anyone. If the last user can be removed synchronously, transfer its
    reservation to the highest-ranked eligible replacement of the same source
@@ -398,7 +409,7 @@ users calls `release` once. A late stage result calls `remove` once before dropp
 its reference. Release a ready source once after the final removal. No idle cache
 survives that event. The retention distance handles short reversals.
 
-- Invoke callbacks outside map iteration over mutable records. Normalize synchronous
+- Keep adapter callbacks non-reentrant while reconciling records. Use `onError(error, block)` to report a failed preparation or stage. Normalize synchronous
   throws from preparation, staging and upload into failures. The adapter unwinds
   any partial resources before rejecting. A resolved result transfers cleanup to
   the scheduler, even on abort. `show`, `remove`, `release` and `wake` must be
@@ -479,7 +490,9 @@ When a visible request is waiting, stop launching lower priorities in that pool.
   on every exit. Before calling `submit`, recheck ownership and the source ticket,
   then detach the item and listener. A later abort cannot undo a submission or
   affect a replacement. No polling or extra frame is needed.
-- Drain in current priority order on update. Start with 8 MiB per update in
+- Drain in current priority order on update. A preparation that queues its
+  first write synchronously reserves its place ahead of lower priority
+  uploads. Submit it on the following update so cancellation can intervene. Start with 8 MiB per update in
   normal mode and 2 MiB in limited mode. Allow one oversized first item for
   progress, then stop. Otherwise stop before the first item that would exceed
   the remaining allowance. Leave it queued and request another frame. Split
@@ -488,10 +501,38 @@ When a visible request is waiting, stop launching lower priorities in that pool.
   Waiting for GPU completion inside this callback would block the next frame.
   This gate only paces work explicitly routed through it. MeshLoD's own page
   uploads, stage builds and driver work remain separate.
+- Hosts that allow texture writes outside the update callback can opt into
+  `useSpareUploadBudget`. After confirmation on a healthy frame, a visible
+  source may submit synchronously when its upload becomes ready. When
+  all visible placements are resident, prefetches may also use the spare
+  capacity. Use only the
+  bytes left by the ordered drain, with at most eight additional submissions
+  shared across sources. Never grant a second oversized item. The first
+  upload that needs to queue closes this allowance until the next confirmed
+  frame. A pending frame, a slow frame or a queued item keeps the gate closed.
+  Check source ownership and cancellation before taking bytes. A failed
+  submission consumes its allowance. The default remains update-only.
 - Keep the current pinned-page decoding option (`yieldAfterMs: 4` in the preview
-  profile) and integrity checks. A single page can exceed the slice. Defer worker
-  transfer, new GPU instrumentation and decoder changes until traces attribute
-  repeatable long frames to that work.
+  profile) and integrity checks. Metadata parsing or a single page can exceed the
+  slice. Defer new GPU instrumentation until traces attribute repeatable long
+  frames to that work.
+- Decode on the main thread. See [the measurements](#measured-alternatives) before
+  adding a worker, staging outside an update or packing GPU metadata early.
+
+### Measured alternatives
+
+These were prototyped against the Knox3D preview on an Apple M3 in Chromium 153 and
+left out. Repeat the measurement before reconsidering one.
+
+| Alternative | Result | Why it was left out |
+| --- | --- | --- |
+| Decode pages in a worker | About 0.35 ms of main-thread time per page instead of 0.76 ms. The stress route decodes about 45 pages per second, so this frees roughly 2% of the main thread. | No single page causes a missed frame. A worker adds a second codec instance, a script to host, content security rules and asynchronous cancellation. Device recovery still needs the synchronous decoder. |
+| Start staging when a source becomes ready, without waiting for the next update | Mean recovery over five jumps fell from 225 to 215 ms at normal speed and did not change at 6× CPU slowdown. | It breaks the rule that a paused host starts no staging. |
+| Pack selection metadata while a batch is hidden | No fewer long tasks and no faster jumps. | Device recovery would fail on limits that it currently reports at the next draw. |
+| Always yield with `scheduler.postTask` instead of adapting | The same recovery and stalls in three paired runs at 6× slowdown, with more frames in limited mode. | It gained nothing. |
+
+Chromium's CPU slowdown applies only to the page's main thread. It overstates the
+benefit of a worker, which a slow device would also slow down.
 
 ## 8. MeshLoD integration and rendering
 
@@ -623,13 +664,16 @@ or retaining resources in a global registry.
 
 ## 10. Implementation sequence and dependencies
 
-Paths in steps 1–3 are relative to the repository root. Each step can
-ship behind explicit imports. No app needs to turn it on when upgrading.
+The engine implements steps 1–3 under `packages/babylon-lite/src/block-streaming/`.
+The [unit tests](../../../tests/lite/unit/block-streaming/) exercise the scheduler with controlled loaders.
+The [integration test](../../../tests/lite/integration/block-streaming/mesh-lod.test.ts) exercises a shared source in two registered scenes.
+Steps 4–5 and transport and batch limits in §8 are application integration work.
+The exit conditions and §11 describe the full validation plan, including checks still pending.
 
 | Step | Files and responsibility | Exit condition |
 | --- | --- | --- |
 | 1 | `packages/babylon-lite/src/block-streaming/window.ts` and `budget.ts` implement pure ranking and reservation math. | Compare with exhaustive small-world oracles. Verify all memory and count limits. |
-| 2 | `block-streaming/stream.ts` in the same directory owns records, ticks, cancellation, retries and disposal. Add `pacing.ts` for the upload queue and timing policy. | Deterministic fake loaders pass all lifecycle tests, including shutdown without a next frame. |
+| 2 | `block-streaming/stream.ts` in the same directory owns records, ticks, cancellation, retries and disposal. Use `pacing.ts` for the upload queue and timing policy. | Deterministic fake loaders pass all lifecycle tests, including shutdown without a next frame. |
 | 3 | Export by name in `packages/babylon-lite/src/index.ts`. Document a small synthetic adapter and build the package. | A downstream project can use the public declarations. Consumers omitting streaming pay no runtime cost. |
 | 4 | Switch the experimental city preview to a thin adapter. Compare the old and new schedulers in separate sessions with identical settings. | Comparable coverage, image quality, frame times and memory. Remove duplicated scheduling only after the comparison. |
 | 5 | Pilot in Sunsphere Explorer behind a session flag. Keep its current preload path available during validation. | Confirm main and shadow views, gameplay and startup. Pin the validated Infinity revision. |
@@ -657,7 +701,7 @@ when implementing the corresponding module.
 
 | Suite | Required cases and assertions |
 | --- | --- |
-| `tests/lite/unit/block-streaming/window.test.ts` | Compare ranked keys to brute force at negative coordinates, exact edges, diagonal misses, stationary views, reversals, jumps and gaps. Permute view order, share keys, remove a view, overflow the candidate cap and reject inconsistent descriptors before mutation. |
+| `tests/lite/unit/block-streaming/window.test.ts` | Compare ranked keys to brute force at negative coordinates, exact edges, diagonal misses, stationary views, input slower than the frame rate, reversals into the retention band, jumps and gaps. Permute view order, share keys, remove a view, overflow the candidate cap and reject inconsistent descriptors before mutation. |
 | `tests/lite/unit/block-streaming/budget.test.ts` | Replay the 22 MiB example and account for HTTP 200 on a late range request. Cancel before and after staging. Test zero costs, oversized first item, safe integer overflow and release of the last copy. Assert the charge equation and all caps after every transition over a long synthetic trip. |
 | `tests/lite/unit/block-streaming/stream.test.ts` | Transfer the only reservation, churn 10,000 users on a stalled preparation, resolve two stages out of order, cancel one then both, re-enter during drain, return late success, reject after abort, time out and explicitly retry. Check one preparation per generation, no stale publication, exact cleanup order and zero references after repeated disposal. |
 | `tests/lite/unit/block-streaming/pacing.test.ts` | Exercise threshold boundaries, clamped horizons, partial timing samples, pause and recovery, active I/O timeout and disposal with pending uploads and no next tick, post-disposal upload rejection, oversized progress, a visible request behind speculative work and an on-demand host with no camera motion. |

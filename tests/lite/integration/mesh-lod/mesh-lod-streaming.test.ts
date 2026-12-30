@@ -243,6 +243,27 @@ describe("MeshLoD streaming — progressive fine residency", () => {
         disposeMeshLoDAsset(h.asset);
     });
 
+    it.each([206, 200])("retains exactly one page per cached fine range (HTTP %i)", async (status) => {
+        const file = statueFile();
+        const ranges = streamServer(file, "deliver");
+        const whole = async (): Promise<Response> => new Response(bufferOf(file), { status });
+        const h = await setup("https://cdn.test/statue.mlod", status === 200 ? whole : ranges.fetch);
+        for (let frame = 0; frame < 4; frame++) {
+            h.frame(3);
+            await h.settle();
+            h.submit();
+        }
+        const { cpuPageCache, pageRecords } = h.asset._runtime;
+        const fine = [...cpuPageCache.entries].filter(([, entry]) => !entry.pinned);
+        expect(fine.length).toBeGreaterThan(0);
+        for (const [id, { bytes }] of fine) {
+            const { offset, storedBytes } = pageRecords[id]!;
+            expect(bytes.buffer.byteLength).toBe(storedBytes); // never the whole file behind a view
+            expect(Buffer.compare(bytes, file.subarray(offset, offset + storedBytes))).toBe(0);
+        }
+        disposeMeshLoDAsset(h.asset);
+    });
+
     it("keeps the coarse geometry whole on every frame while fine pages stream in", async () => {
         const file = statueFile();
         const server = streamServer(file, "deliver");

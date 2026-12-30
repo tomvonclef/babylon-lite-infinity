@@ -68,6 +68,21 @@ describe("loadMeshLoD — HTTP bootstrap", () => {
         expect(server.calls).toBe(2);
     });
 
+    it("loads a known coarse prefix in one request, including EOF clamping", async () => {
+        const file = buildMinimalContainer().bytes;
+        const server = rangeServer(file);
+        const asset = await loadMeshLoD(engine, "https://cdn.test/a.mlod", { request: { fetch: server.fetch, initialRangeBytes: file.length + 65536 } });
+        expect(server.calls).toBe(1);
+        expect(asset.diagnostics.downloadedBytes).toBe(file.length);
+        expect(asset.metadata.clusterCount).toBe(2);
+    });
+    it.each([0, 65535, 65536.5, Infinity, Number.MAX_SAFE_INTEGER + 1])("rejects an invalid initial range %s before fetching", async (initialRangeBytes) => {
+        const server = rangeServer(buildMinimalContainer().bytes);
+        await expect(loadMeshLoD(engine, "https://cdn.test/a.mlod", { request: { fetch: server.fetch, initialRangeBytes } })).rejects.toMatchObject({
+            code: "MLOD_INVALID_OPTION",
+        });
+        expect(server.calls).toBe(0);
+    });
     it("uses a full-body 200 response with a single request", async () => {
         const file = buildMinimalContainer().bytes;
         const server = rangeServer(file, { force200: true });

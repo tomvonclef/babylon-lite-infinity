@@ -434,6 +434,16 @@ describe("parseMeshLoDContainer — mutation matrix", () => {
 
     it("page CRC mismatch", () => expectParseError((b, layout) => void (b[layout.pageDataOffset + 32] = b[layout.pageDataOffset + 32]! ^ 0x01), "MLOD_PAGE_INTEGRITY"));
 
+    it("leaves only the CRC of pinned pages to the decoder on request", () => {
+        const { bytes, layout } = buildMinimalContainer();
+        const expected = parseMeshLoDContainer(bytes);
+        bytes[layout.pageDataOffset + 32] = bytes[layout.pageDataOffset + 32]! ^ 0x01;
+        expect(parseMeshLoDContainer(bytes, true)).toEqual(expected);
+        // Framing is still checked, as are the pages that no decode is about to verify.
+        bytes[layout.pageDataOffset] = 0;
+        expect(() => parseMeshLoDContainer(bytes, true)).toThrowError(expect.objectContaining({ code: "MLOD_PAGE_INTEGRITY", pageId: 0 }));
+    });
+
     it("section entry reserved not zero", () =>
         expectParseError((b, layout) => {
             b[layout.firstEntry + 48] = 1;

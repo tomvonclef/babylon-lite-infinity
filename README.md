@@ -7,8 +7,10 @@ such as Knox3D. The goal is to keep memory use bounded as the camera travels thr
 
 As the camera moves, an application can add a block's MeshLoD instances to a running scene and remove
 them when the block leaves the active area. Instances can share geometry across blocks. MeshLoD streams finer detail within each asset's
-page budget. The application still decides which blocks to load, how many assets to keep, and when to
-release them. There is no automatic city-wide memory limit.
+page budget. For travel across blocks, opt into the [block scheduler](docs/lite/architecture/block-streaming.md).
+It selects nearby placements for one or more views, shares preparation across copies and releases
+unused sources. The application supplies a spatial query, resource callbacks and byte estimates.
+The budget covers those estimates. Actual GPU memory also includes driver and renderer allocations.
 
 See [Streaming a block](#streaming-a-block) for the instance lifecycle and
 [MeshLoD architecture](docs/lite/architecture/mesh-lod.md) for batching, page residency, and recovery.
@@ -24,13 +26,14 @@ This comparison uses **@babylonjs/lite 1.48.0**, the version installed by Knox3D
 
 | During travel | Babylon Lite 1.48.0 | Babylon-Lite-Infinity |
 | --- | --- | --- |
+| Choose blocks for a moving camera | The application manages the window and budget. | `createBlockStream` ranks visible and predicted demand, reserves shared and per-copy bytes, and paces uploads across frames. |
 | Enter a new block | After scene registration, an instance can join an existing live asset/material batch. | A new asset/material pair can also build and start drawing while the scene runs. |
 | Leave a block | Removing an instance stops its draws. The empty batch stays in the scene. | The last removal retires the empty batch behind a GPU fence. The application can reuse or dispose of its asset. |
 | Travel far from the origin | The engine supports a floating origin, but MeshLoD rejects it. | MeshLoD selection and drawing use camera-relative positions with high-precision matrices. Keep source vertices local to each block. |
 | Load pinned geometry | Page decoding has no configurable time slice. | `loadMeshLoD` accepts `yieldAfterMs` to let the browser run between pages. A single page can exceed the interval. |
 | Draw a settled view | Each visible GPU batch selects detail and draws indirectly each frame. | Opt in with `enableMeshLoDSelectionReuse(asset)` to keep a stable selection and draw its confirmed vertex count directly. |
 
-Infinity also skips GPU selection for fully hidden batches, groups readbacks, reuses compatible render pipelines and speeds up CRC32C checks. Geometry still decodes on the main thread. MeshLoD skips fine pages that cannot fit alongside pinned geometry. Lowering the budget cancels requests for those pages, including pending retries. Raising it lets visible pages load again.
+Infinity also skips GPU selection for fully hidden batches, groups readbacks, reuses compatible render pipelines and verifies page checksums faster. Geometry still [decodes on the main thread](docs/lite/architecture/block-streaming.md#measured-alternatives). MeshLoD skips fine pages that cannot fit alongside pinned geometry. Lowering the budget cancels requests for those pages, including pending retries. Raising it lets visible pages load again.
 
 For slow cameras in metre-scale worlds, call `enableMeshLoDSelectionReuse(asset)` after loading and before the first draw. The selector includes extra geometry around the view so that small movements can reuse it. This trades some extra triangles and a small delay in detail changes for fewer GPU dispatches. The default remains per-frame selection. See [selection reuse](docs/lite/architecture/mesh-lod.md#selection-reuse) for limits.
 
@@ -38,14 +41,25 @@ The [MeshLoD workflow](.github/workflows/mesh-lod.yml) builds the public package
 
 ```sh
 pnpm build
-pnpm test:unit tests/lite/unit/mesh-lod tests/lite/unit/handedness-guard.test.ts
-pnpm test:integration tests/lite/integration/mesh-lod
+pnpm test:unit tests/lite/unit/block-streaming tests/lite/unit/mesh-lod tests/lite/unit/handedness-guard.test.ts
+pnpm test:integration tests/lite/integration/block-streaming tests/lite/integration/mesh-lod
 pnpm test:build tests/lite/build/mesh-lod-tree-shaking.test.ts tests/lite/build/public-api-types.test.ts tests/lite/build/lazy-import-cycles.test.ts
 ```
 
-The [Knox3D preview](https://github.com/tomvonclef/knox3d/tree/main/experiments/block-streaming) supplies the moving window, predictive loading, shared downloads and textures, city budget, terrain fallback and performance counters. Applications using the fork choose their own policies.
+## Stream a moving window
 
-The [proposed block streaming architecture](docs/lite/architecture/block-streaming.md) describes a moving window, shared asset loads and a budget across blocks. It proposes queuing downloads under load and limiting new batch builds and upload bytes per frame. Waiting for these limits does not count against operation timeouts. If a download ultimately fails, its related queued upload can be cancelled even while rendering is paused. The first proposed MeshLoD integration uses an app’s existing continuous render loop. The scheduler is still a proposal. The example below uses the current API.
+Import `createBlockStream`, `updateBlockStream`, `confirmBlockFrame`, `retryBlockLoads` and `disposeBlockStream` from the package root. Use one stream per engine and content revision. The [options and frame loop](docs/lite/architecture/block-streaming.md#2-public-contract) describe the adapter callbacks. The [two-scene example](tests/lite/integration/block-streaming/mesh-lod.test.ts) uses a shared MeshLoD source.
+
+1. Query local bounds in absolute coordinates. Give each placement a unique key and each reusable asset a stable source ID.
+2. Prepare each source once. Stage its placements hidden, then show them on the next update. The host calls `confirmBlockFrame` after submitting every required pass. MeshLoD refinement still needs a continuous render loop.
+3. Route optional texture writes through the upload callback. When loading in parallel, pass a group signal and abort it on final failure so queued uploads can settle even when rendering pauses.
+4. Await `disposeBlockStream` on shutdown. The adapter owns partial-load cleanup, network limits and deadlines, batch creation limits and GPU retirement.
+
+For lower latency on jumps, adapters that can submit writes between frames can opt into `useSpareUploadBudget`. After a healthy frame is confirmed, visible sources can use the remaining texture allowance immediately. Prefetches can use spare bytes when all visible blocks are resident. The [pacing rules](docs/lite/architecture/block-streaming.md#7-frame-pacing) preserve the total byte cap and queued priority order.
+
+For assets with known coarse data sizes, set `request.initialRangeBytes` on `loadMeshLoD` to reduce startup requests. The [range loader](docs/lite/architecture/mesh-lod.md#7-range-loading-and-coarse-bootstrap) defaults to 64 KiB. Overshooting the coarse data can cost extra bytes.
+
+The [Knox3D preview](https://github.com/tomvonclef/knox3d/tree/main/experiments/block-streaming) provides city data, terrain fallback and measurements. The engine and its tests run independently of that application.
 
 ## Prerequisites
 
@@ -136,9 +150,12 @@ function unloadBlock() {
 
 The optional `yieldAfterMs` lets the browser handle input and draw frames during a
 large initial load. The example checks elapsed time before each pinned page and
-yields after 4 ms. Parsing the metadata and decoding one page can each take longer.
-Omit the option to load without yielding. The loader checks CRC32C on the same data
-in both modes. The option leaves fine-page streaming and memory limits unchanged.
+yields after 4 ms. When a slice takes at least twice that long or the same load
+yields again, Infinity prefers a fresh user-visible browser task so other work
+can run between pages. Parsing the metadata and decoding one page can each take longer.
+Omit the option to load without yielding. Both modes verify every pinned page's
+CRC32C just before decoding it. The option leaves fine-page streaming and memory
+limits unchanged.
 
 For long trips, create the engine with both `useHighPrecisionMatrix: true` and
 `useFloatingOrigin: true` before creating the camera and instances. Keep local
