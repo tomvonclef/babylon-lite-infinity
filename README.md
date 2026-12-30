@@ -33,7 +33,7 @@ This comparison uses **@babylonjs/lite 1.48.0**, the version installed by Knox3D
 | Load pinned geometry | Page decoding has no configurable time slice. | `loadMeshLoD` accepts `yieldAfterMs` to let the browser run between pages. A single page can exceed the interval. |
 | Draw a settled view | Each visible GPU batch selects detail and draws indirectly each frame. | Opt in with `enableMeshLoDSelectionReuse(asset)` to keep a stable selection and draw its confirmed vertex count directly. |
 
-Infinity also skips GPU selection for fully hidden batches, groups readbacks, reuses compatible render pipelines and speeds up CRC32C checks. Geometry still decodes on the main thread. MeshLoD skips fine pages that cannot fit alongside pinned geometry. Lowering the budget cancels requests for those pages, including pending retries. Raising it lets visible pages load again.
+Infinity also skips GPU selection for fully hidden batches, groups readbacks, reuses compatible render pipelines and verifies page checksums faster. Geometry still [decodes on the main thread](docs/lite/architecture/block-streaming.md#measured-alternatives). MeshLoD skips fine pages that cannot fit alongside pinned geometry. Lowering the budget cancels requests for those pages, including pending retries. Raising it lets visible pages load again.
 
 For slow cameras in metre-scale worlds, call `enableMeshLoDSelectionReuse(asset)` after loading and before the first draw. The selector includes extra geometry around the view so that small movements can reuse it. This trades some extra triangles and a small delay in detail changes for fewer GPU dispatches. The default remains per-frame selection. See [selection reuse](docs/lite/architecture/mesh-lod.md#selection-reuse) for limits.
 
@@ -153,8 +153,9 @@ large initial load. The example checks elapsed time before each pinned page and
 yields after 4 ms. When a slice takes at least twice that long or the same load
 yields again, Infinity prefers a fresh user-visible browser task so other work
 can run between pages. Parsing the metadata and decoding one page can each take longer.
-Omit the option to load without yielding. The loader checks CRC32C on the same data
-in both modes. The option leaves fine-page streaming and memory limits unchanged.
+Omit the option to load without yielding. Both modes verify every pinned page's
+CRC32C just before decoding it. The option leaves fine-page streaming and memory
+limits unchanged.
 
 For long trips, create the engine with both `useHighPrecisionMatrix: true` and
 `useFloatingOrigin: true` before creating the camera and instances. Keep local

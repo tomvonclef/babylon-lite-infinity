@@ -334,6 +334,16 @@ function reconcileArenaSettings(settings: MeshLoDEffectiveSettings, capacityByte
     settings.cacheBudgetBytes = Math.min(settings.cacheBudgetBytes, capacityBytes);
 }
 
+/** Upload one decoded page and mark it resident. The next decode reuses `decoded`, so keep
+ *  no view of it: `writeBuffer` copies it, and CPU expansion gets its own local indices. */
+function commitPage(engine: EngineContext, arena: MeshLoDArena, page: MeshLoDPageRuntime, record: MeshLoDPageRecord, offset: number, { decoded }: DecodedMeshLoDPage): void {
+    engine._device.queue.writeBuffer(arena.buffer, offset, decoded.buffer as ArrayBuffer, decoded.byteOffset, decoded.byteLength);
+    page.arenaOffset = offset;
+    page.arenaBytes = record.decodedBytes;
+    page.indices = new Uint16Array(decoded.buffer, decoded.byteOffset + record.indexByteOffset, record.localIndexCount).slice();
+    page.state = "gpu-resident";
+}
+
 /** Decode, upload, and mark GPU-resident every pinned coarse page, and allocate the
  *  immutable geometry arena. Runs after metadata validation and before the asset is
  *  registerable. Fine pages are left `unrequested`. Throws before any GPU allocation
@@ -407,7 +417,8 @@ async function prepareCoarseResidency(
             try {
                 decoded = decodeMeshLoDPage(stored, record, decoder);
             } catch (cause) {
-                const error = cause as MeshLoDError;
+                // The decoder sees one page. Say which one, and where it is in the file.
+                const error: MeshLoDError = Object.assign(cause as MeshLoDError, { pageId: id, byteOffset: record.offset });
                 page.state = "terminal-failed";
                 page.terminalError = error;
                 throw error; // A pinned failure fails initialization (architecture 11.3).
@@ -416,11 +427,7 @@ async function prepareCoarseResidency(
             if (arenaOffset === null) {
                 throw createMeshLoDError("MLOD_BUDGET_TOO_SMALL", "pinned pages do not fit the geometry arena", { pageId: id, expected: pinnedBytes });
             }
-            engine._device.queue.writeBuffer(arena.buffer, arenaOffset, decoded.decoded.buffer as ArrayBuffer, decoded.decoded.byteOffset, decoded.decoded.byteLength);
-            page.arenaOffset = arenaOffset;
-            page.arenaBytes = record.decodedBytes;
-            page.indices = new Uint16Array(decoded.decoded.buffer, decoded.decoded.byteOffset + record.indexByteOffset, record.localIndexCount).slice();
-            page.state = "gpu-resident";
+            commitPage(engine, arena, page, record, arenaOffset, decoded);
             residentPageCount++;
         }
         throwIfAborted(signal);
@@ -468,7 +475,8 @@ export async function _loadMeshLoD(
     }
 
     const sliceStart = settings.yieldAfterMs ? performance.now() : 0;
-    const parsed = parseMeshLoDContainer(coarseBytes);
+    // Decoding verifies each pinned page within its own slice, just before use.
+    const parsed = parseMeshLoDContainer(coarseBytes, true);
     if (src.totalBytes !== null && src.totalBytes !== parsed.header.totalFileBytes) {
         throw createMeshLoDError("MLOD_TRUNCATED", "transport total disagrees with the declared file size", { expected: parsed.header.totalFileBytes, actual: src.totalBytes });
     }
@@ -486,11 +494,14 @@ export async function _loadMeshLoD(
 
         // Retain the pinned coarse pages' encoded bytes so device recovery can re-decode
         // without re-fetching; they always count toward the CPU-cache budget (§11.5).
+        // The runtime keeps a fetched bootstrap anyway, so share it. A complete file may be
+        // the caller's own buffer, which they can change later, so copy from that.
         const cpuPageCache = createMeshLoDCpuPageCache(settings.cpuPageCacheBytes);
         for (let id = 0; id < parsed.pageRecords.length; id++) {
             const record = parsed.pageRecords[id]!;
             if (record.pinned) {
-                putMeshLoDCpuPage(cpuPageCache, id, coarseBytes.subarray(record.offset, record.offset + record.storedBytes).slice(), true, 0);
+                const stored = coarseBytes.subarray(record.offset, record.offset + record.storedBytes);
+                putMeshLoDCpuPage(cpuPageCache, id, src.completeBytes ? stored.slice() : stored, true, 0);
             }
         }
         diagnostics.cpuPageCacheUsedBytes = cpuCacheUsedBytes(cpuPageCache);
@@ -645,8 +656,10 @@ function commitStreamedPage(runtime: MeshLoDAssetRuntime, pageId: number, bytes:
     const record = runtime.pageRecords[pageId]!;
     const page = runtime.gpu.pages[pageId]!;
     // Retain the encoded bytes (unpinned, LRU-bounded) so device recovery / re-demand
-    // can decode without re-fetching (§11.5).
-    putMeshLoDCpuPage(runtime.cpuPageCache, pageId, bytes.slice(), record.pinned, runtime.frameIndex);
+    // can decode without re-fetching (§11.5). A range read owns its buffer. Copy only a
+    // view into a larger file, so that caching one page cannot retain the rest.
+    const encoded = bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice();
+    putMeshLoDCpuPage(runtime.cpuPageCache, pageId, encoded, record.pinned, runtime.frameIndex);
 
     page.state = "decoding";
     let decoded: DecodedMeshLoDPage;
@@ -677,15 +690,8 @@ function commitStreamedPage(runtime: MeshLoDAssetRuntime, pageId: number, bytes:
     }
 
     page.state = "uploading";
-    const arena = runtime.gpu.arena;
-    runtime.engine._device.queue.writeBuffer(arena.buffer, offset, decoded.decoded.buffer as ArrayBuffer, decoded.decoded.byteOffset, decoded.decoded.byteLength);
-    page.arenaOffset = offset;
-    page.arenaBytes = record.decodedBytes;
-    // Retain only the decoded local indices for CPU expansion; the decoded vertex bytes
-    // are released after upload (§11.5).
-    page.indices = new Uint16Array(decoded.decoded.buffer, decoded.decoded.byteOffset + record.indexByteOffset, record.localIndexCount).slice();
+    commitPage(runtime.engine, runtime.gpu.arena, page, record, offset, decoded);
     page.lastUsedFrame = runtime.frameIndex;
-    page.state = "gpu-resident";
     runtime.gpu.residentPageCount++;
     refreshMeshLoDStreamingDiagnostics(runtime);
 }
@@ -1174,14 +1180,10 @@ export function _recoverMeshLoDAsset(engine: EngineContext, runtime: MeshLoDAsse
                 throw createMeshLoDError("MLOD_DEVICE_RECOVERY", "recovered geometry arena cannot hold the pinned coarse pages", { pageId: id });
             }
             try {
-                engine._device.queue.writeBuffer(arena.buffer, offset, decoded.decoded.buffer as ArrayBuffer, decoded.decoded.byteOffset, decoded.decoded.byteLength);
+                commitPage(engine, arena, pages[id]!, record, offset, decoded);
             } catch (cause) {
                 throw createMeshLoDError("MLOD_DEVICE_RECOVERY", "failed to upload a pinned coarse page during device recovery", { pageId: id, cause });
             }
-            pages[id]!.arenaOffset = offset;
-            pages[id]!.arenaBytes = record.decodedBytes;
-            pages[id]!.indices = new Uint16Array(decoded.decoded.buffer, decoded.decoded.byteOffset + record.indexByteOffset, record.localIndexCount).slice();
-            pages[id]!.state = "gpu-resident";
             residentPageCount++;
         }
     } catch (cause) {

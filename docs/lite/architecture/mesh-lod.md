@@ -160,8 +160,20 @@ The reader computes reflected CRC32C by slicing eight bytes at a time.
 At first use it builds eight 256-entry tables (8 KiB total). A range can
 start at any byte of the supplied view. Each step folds two little-endian
 words into the checksum and the original byte loop handles any tail.
-The parser and decoder each verify the bytes they consume, including
-when a loader yields between those checks.
+Keep the tables, the reads and the running value signed. The same loop with
+unsigned values ran at half the speed in Node 22 and Chromium 153 (1.05 GB/s
+instead of 2.13 GB/s on an Apple M3), probably because they can leave V8's
+32-bit integer range. Only the returned checksum is unsigned.
+
+The parser verifies the header, directory and metadata sections, and by
+default every page present in the supplied bytes. `loadMeshLoD` calls
+`parseMeshLoDContainer(bytes, true)` to leave the pinned pages' checksums to
+`decodeMeshLoDPage`, which verifies each page immediately before reading it.
+Every pinned page is still checked before upload, but in its own slice
+instead of in one scan of the whole bootstrap. The parser continues to check
+pinned page framing, and the checksum and framing of any fine pages in a
+complete file. A corrupt pinned page rejects the load with
+`MLOD_PAGE_INTEGRITY`, its page ID and its file offset, and destroys the arena.
 
 Hierarchy, group, and cluster sphere centers must contain only finite float32
 values, and their radii must be finite and nonnegative. Metadata parsing rejects
@@ -509,7 +521,18 @@ than the pinned allocation.
 
 The encoded-byte cache defaults to 64 MiB; pinned bytes remain retained
 for device recovery. Fine cached bytes may be evicted independently of
-GPU page residency. Decoded staging bytes are not held indefinitely.
+GPU page residency.
+
+Avoid holding the same bytes twice. After a range load, the pinned entries are
+views of the bootstrap that the runtime already retains. A fine range read
+owns its buffer, so the cache keeps it as is. Pages from a complete file are
+copied out instead: a small view would otherwise keep the whole file alive,
+and an `ArrayBuffer` source belongs to the caller, who may change or transfer it.
+
+All pages decode into one reused 256 KiB buffer. The decoder clears the padding
+around the two streams, and the result is valid only until the next decode.
+`commitPage` uploads it and copies the local indices for CPU expansion before
+returning. Keep that sequence synchronous.
 
 ## 12. GPU data and passes
 
@@ -852,6 +875,9 @@ Alexandre Tokovinine under CC BY 4.0.
 PR CI runs the Node-hosted `lite-integration` Vitest project alongside unit
 tests, so loader, streaming, shared-lifetime, recovery, and render-equivalence
 regressions gate changes without requiring local visual or performance tests.
+The loader test corrupts a pinned page's payload while preserving its framing.
+When the first slice expires, the loader must yield before reporting the checksum
+failure, skip the codec and GPU upload, and destroy the unfinished arena.
 Bounded metadata mutations abort on any attempted checksum scan into an invalid
 span. Shared ordinary-PBR/MeshLoD texture tests cover both selection modes,
 target retirement, instance-buffer growth, and fenced, idempotent batch teardown.

@@ -69,13 +69,15 @@ const PAGE_FLAG_COARSE = 1 << 1;
 
 // ─── CRC32C (Castagnoli, reflected — matches crc32c.cpp) ─────────────
 
-let _crcTable: Uint32Array | null = null;
+let _crcTable: Int32Array | null = null;
 
-function crcTable(): Uint32Array {
+// Signed entries and reads hold the same bits as unsigned ones and measured twice as fast
+// in V8, probably because unsigned values can leave its 32-bit integer range.
+function crcTable(): Int32Array {
     if (_crcTable) {
         return _crcTable;
     }
-    const table = new Uint32Array(8 * 256);
+    const table = new Int32Array(8 * 256);
     for (let i = 0; i < 256; i++) {
         let crc = i;
         // Each successive table shifts the byte's contribution one byte farther.
@@ -83,7 +85,7 @@ function crcTable(): Uint32Array {
             for (let bit = 0; bit < 8; bit++) {
                 crc = crc & 1 ? 0x82f63b78 ^ (crc >>> 1) : crc >>> 1;
             }
-            table[slice * 256 + i] = crc >>> 0;
+            table[slice * 256 + i] = crc;
         }
     }
     return (_crcTable = table);
@@ -92,14 +94,14 @@ function crcTable(): Uint32Array {
 /** CRC32C over `bytes[begin, end)`. Returns an unsigned 32-bit integer. */
 export function crc32c(bytes: Uint8Array, begin = 0, end = bytes.length): number {
     const table = crcTable();
-    let crc = 0xffffffff;
+    let crc = -1;
     let i = begin;
     // Slicing-by-8 supports unaligned views. Keep the byte loop for out-of-range reads.
     if (Number.isInteger(i) && i >= 0 && i + 8 <= end && end <= bytes.length) {
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         for (; i + 8 <= end; i += 8) {
-            const a = view.getUint32(i, true) ^ crc;
-            const b = view.getUint32(i + 4, true);
+            const a = view.getInt32(i, true) ^ crc;
+            const b = view.getInt32(i + 4, true);
             crc =
                 table[7 * 256 + (a & 255)]! ^
                 table[6 * 256 + ((a >>> 8) & 255)]! ^
@@ -112,9 +114,9 @@ export function crc32c(bytes: Uint8Array, begin = 0, end = bytes.length): number
         }
     }
     for (; i < end; i++) {
-        crc = (table[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8)) >>> 0;
+        crc = table[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8);
     }
-    return (crc ^ 0xffffffff) >>> 0;
+    return ~crc >>> 0;
 }
 
 // ─── Parsed container ────────────────────────────────────────────────
@@ -719,7 +721,7 @@ function parseGroupPageRefs(reader: Reader, entry: MeshLoDSectionEntry, header: 
     return refs;
 }
 
-function parsePages(reader: Reader, pageTable: MeshLoDSectionEntry, pageData: MeshLoDSectionEntry, header: MeshLoDHeader): MeshLoDPageRecord[] {
+function parsePages(reader: Reader, pageTable: MeshLoDSectionEntry, pageData: MeshLoDSectionEntry, header: MeshLoDHeader, deferPinnedCrc: boolean): MeshLoDPageRecord[] {
     requireSection(pageTable, header.pageCount, PAGE_TABLE_RECORD_SIZE, "PAGE_TABLE");
     if (pageData.elementCount !== header.pageCount) {
         throw fail("MLOD_INVALID_LAYOUT", "page-data element count disagrees with the header");
@@ -764,11 +766,12 @@ function parsePages(reader: Reader, pageTable: MeshLoDSectionEntry, pageData: Me
             throw fail("MLOD_INVALID_LAYOUT", "page data is not contiguous", { pageId: p, byteOffset: offset });
         }
         previousPageEnd = offset + storedBytes;
+        const pinned = (flags & PAGE_FLAG_PINNED) !== 0;
         // Page DATA (CRC + stored-page framing) is validated only for pages present
         // in the available bytes. During a coarse bootstrap the fine pages are
         // beyond `available`; they are validated per-page as they stream in.
         if (offset + storedBytes <= available) {
-            if (crc32c(reader.bytes, offset, offset + storedBytes) !== crc) {
+            if (!(pinned && deferPinnedCrc) && crc32c(reader.bytes, offset, offset + storedBytes) !== crc) {
                 throw fail("MLOD_PAGE_INTEGRITY", "page CRC mismatch", { pageId: p, byteOffset: offset });
             }
             if (reader.ascii(offset + SP.magic, 4) !== STORED_PAGE_MAGIC) {
@@ -778,7 +781,6 @@ function parsePages(reader: Reader, pageTable: MeshLoDSectionEntry, pageData: Me
                 throw fail("MLOD_PAGE_INTEGRITY", "stored page id mismatch", { pageId: p, byteOffset: offset });
             }
         }
-        const pinned = (flags & PAGE_FLAG_PINNED) !== 0;
         if (pinned !== p < header.pinnedPageCount) {
             throw fail("MLOD_INVALID_HIERARCHY", "pinned pages are not a contiguous prefix", { pageId: p });
         }
@@ -948,8 +950,9 @@ export function readBootstrapExtent(bytes: Uint8Array): { totalFileBytes: number
  *  structure, and pinned pages are always validated; fine-page CRC and framing are
  *  validated only for pages present in `bytes`. Throws a stable
  *  {@link MeshLoDError} on any malformed, corrupt, truncated, or
- *  version-incompatible input. */
-export function parseMeshLoDContainer(bytes: Uint8Array): ParsedMeshLoDContainer {
+ *  version-incompatible input. Set `deferPinnedCrc` only if every pinned page then goes
+ *  through `decodeMeshLoDPage`, which checks its CRC before reading it. */
+export function parseMeshLoDContainer(bytes: Uint8Array, deferPinnedCrc = false): ParsedMeshLoDContainer {
     const reader = new Reader(bytes);
     const header = parseHeader(reader);
     validateHeaderInvariants(header);
@@ -959,7 +962,7 @@ export function parseMeshLoDContainer(bytes: Uint8Array): ParsedMeshLoDContainer
     const clusters = parseClusters(reader, sections[SECTION_CLUSTERS - 1]!, header);
     const hierarchyNodes = parseNodes(reader, sections[SECTION_HIERARCHY_NODES - 1]!, header);
     const groupPageRefs = parseGroupPageRefs(reader, sections[SECTION_GROUP_PAGE_REFS - 1]!, header);
-    const pageRecords = parsePages(reader, sections[SECTION_PAGE_TABLE - 1]!, sections[SECTION_PAGE_DATA - 1]!, header);
+    const pageRecords = parsePages(reader, sections[SECTION_PAGE_TABLE - 1]!, sections[SECTION_PAGE_DATA - 1]!, header, deferPinnedCrc);
     validateRecordReferences(groups, clusters, hierarchyNodes, groupPageRefs, pageRecords, sections[SECTION_GROUPS - 1]!.offset, sections[SECTION_CLUSTERS - 1]!.offset);
     return { header, sections, provenance, groups, clusters, hierarchyNodes, pageRecords, groupPageRefs };
 }

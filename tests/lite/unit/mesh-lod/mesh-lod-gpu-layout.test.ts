@@ -347,6 +347,18 @@ describe("MeshLoD GPU asset buffers", () => {
         expect(buffers.pageRefWordOffset).toBe(NODE_WORDS + GROUP_WORDS + CLUSTER_WORDS);
     });
 
+    it("totals the vertices of every cluster by page", () => {
+        const { engine } = createMockEngine();
+        const runtime = fakeRuntime([makePageRuntime(), makePageRuntime({ id: 1 }), makePageRuntime({ id: 2 })], [makePageRecord(), makePageRecord(), makePageRecord()]);
+        const clusters = [
+            [0, 5],
+            [2, 7],
+            [0, 1],
+        ].map(([pageId, triangleCount]) => makeCluster({ pageId, triangleCount }));
+        (runtime as unknown as { clusters: MeshLoDCluster[] }).clusters = clusters;
+        expect([...getMeshLoDGpuAssetBuffers(engine, runtime).pageVertices]).toEqual([18, 0, 21]);
+    });
+
     it("re-uploads page state only after residency changes", () => {
         const { engine, device } = createMockEngine();
         const records = [makePageRecord(), makePageRecord({ pinned: false })];

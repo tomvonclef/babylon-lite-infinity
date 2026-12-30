@@ -71,6 +71,51 @@ describe("MeshLoD arena cleanup", () => {
         expect(device.writes).toHaveLength(2);
     });
 
+    it("checks each pinned page once, in the slice that decodes it", async () => {
+        const { engine, device } = createMockEngine();
+        const bytes = source();
+        const parsed = format.parseMeshLoDContainer(new Uint8Array(bytes));
+        const parse = vi.spyOn(format, "parseMeshLoDContainer").mockReturnValueOnce({ ...parsed, pageRecords: [...parsed.pageRecords, ...parsed.pageRecords] });
+        const steps: string[] = [];
+        const crc32c = format.crc32c;
+        vi.spyOn(format, "crc32c").mockImplementation((...args) => {
+            steps.push("check");
+            return crc32c(...args);
+        });
+        vi.stubGlobal("scheduler", { postTask: () => Promise.resolve(steps.push("yield")) });
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => (now += 2));
+        await loadMeshLoD(engine, bytes, { yieldAfterMs: 1 });
+        // The parser leaves the check to the decoder, so nothing scans all the pages at once.
+        expect(parse).toHaveBeenCalledWith(expect.any(Uint8Array), true);
+        expect(steps).toEqual(["yield", "check", "yield", "check"]);
+        expect(device.writes).toHaveLength(2);
+    });
+
+    it("yields before rejecting a corrupt pinned payload and destroys the arena without uploading", async () => {
+        const { engine, device } = createMockEngine();
+        const { decoder, modes } = createFillDecoder();
+        _setMeshLoDPageDecoder(decoder);
+        const { bytes, layout } = buildMinimalContainer();
+        const payload = layout.pageDataOffset + format.STORED_PAGE_HEADER_SIZE;
+        bytes[payload] = bytes[payload]! ^ 1;
+
+        const pause = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("scheduler", { yield: pause });
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => ++now);
+
+        await expect(loadMeshLoD(engine, bytes.buffer as ArrayBuffer, { yieldAfterMs: 1 })).rejects.toMatchObject({
+            code: "MLOD_PAGE_INTEGRITY",
+            pageId: 0,
+            byteOffset: layout.pageDataOffset,
+        });
+        expect(pause).toHaveBeenCalledOnce();
+        expect(modes).toHaveLength(0);
+        expect(device.writes).toHaveLength(0);
+        expect(device.buffers[0]!.destroyed).toBe(true);
+    });
+
     it("keeps the timer fallback without a browser scheduler", async () => {
         const { engine, device } = createMockEngine();
         vi.stubGlobal("scheduler", undefined);
@@ -135,6 +180,32 @@ describe("MeshLoD arena cleanup", () => {
         await expect(loadMeshLoD(engine, source(), { signal: controller.signal })).rejects.toMatchObject({ code: "MLOD_ABORTED" });
         expect(device.buffers).toHaveLength(1);
         expect(device.buffers[0]!.destroyed).toBe(true);
+    });
+
+    it("shares a fetched bootstrap with the page cache but copies pages out of a caller's file", async () => {
+        const { engine } = createMockEngine();
+        const file = source();
+        const fetch = async (_: unknown, init?: RequestInit): Promise<Response> => {
+            const [start, end] = /(\d+)-(\d+)/.exec(new Headers(init!.headers).get("Range")!)!.slice(1).map(Number) as [number, number];
+            const last = Math.min(end, file.byteLength - 1);
+            return new Response(file.slice(start, last + 1), { status: 206, headers: { "Content-Range": `bytes ${start}-${last}/${file.byteLength}` } });
+        };
+        const fetched = (await loadMeshLoD(engine, "https://cdn.test/a.mlod", { request: { fetch } }))._runtime;
+        expect(fetched.cpuPageCache.entries.get(0)!.bytes.buffer).toBe(fetched.coarseBytes.buffer);
+
+        const owned = (await loadMeshLoD(engine, file))._runtime;
+        const encoded = owned.cpuPageCache.entries.get(0)!.bytes;
+        expect(encoded.buffer.byteLength).toBe(owned.pageRecords[0]!.storedBytes);
+        // The caller can reuse their buffer and the asset still survives losing the device.
+        new Uint8Array(file).fill(0);
+        for (const runtime of [fetched, owned]) {
+            const lost = runtime.gpuDevice;
+            const replacement = createMockDevice();
+            (engine as unknown as { _device: MockDevice })._device = replacement;
+            _recoverMeshLoDAsset(engine, runtime);
+            expect(replacement.writes).toHaveLength(1);
+            (engine as unknown as { _device: unknown })._device = lost;
+        }
     });
 
     it("destroys an incomplete recovery arena when pinned bytes are unavailable", async () => {

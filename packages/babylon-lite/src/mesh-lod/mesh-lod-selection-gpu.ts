@@ -720,6 +720,8 @@ export interface MeshLoDGpuAssetBuffers {
     readonly groupCount: number;
     readonly clusterCount: number;
     readonly pageCount: number;
+    /** Vertices drawn if every cluster in a page is selected. */
+    readonly pageVertices: Uint32Array;
     /** Residency generation of the last page-state upload, to skip redundant writes. */
     residencyEpoch: number;
     /** Total bytes across the owned buffers, for diagnostics only. */
@@ -742,6 +744,10 @@ export function getMeshLoDGpuAssetBuffers(engine: EngineContext, runtime: MeshLo
     const clusters = packClusters(runtime.clusters);
     const refs = packGroupPageRefs(runtime.groupPageRefs);
     const pageState = buildPageStateData(runtime.gpu.pages, runtime.pageRecords, runtime.generation);
+    const pageVertices = new Uint32Array(runtime.gpu.pages.length);
+    for (const { pageId, triangleCount } of runtime.clusters) {
+        pageVertices[pageId]! += triangleCount * 3;
+    }
 
     const nodeWordOffset = 0;
     const groupWordOffset = nodeWordOffset + nodes.length;
@@ -773,6 +779,7 @@ export function getMeshLoDGpuAssetBuffers(engine: EngineContext, runtime: MeshLo
         groupCount: runtime.groups.length,
         clusterCount: runtime.clusters.length,
         pageCount: runtime.gpu.pages.length,
+        pageVertices,
         residencyEpoch: residencySignature(runtime),
         byteLength: meta.byteLength + pageState.byteLength,
     };
@@ -1834,10 +1841,9 @@ export function queueMeshLoDGpuSelection(
     // instances covers the cut even though it includes mutually exclusive LODs.
     if (batchState.device !== engine._device || batchState.residentDrawEpoch !== assetBuffers.residencyEpoch) {
         let residentVertices = 0;
-        for (const cluster of runtime.clusters) {
-            const page = runtime.gpu.pages[cluster.pageId];
-            if (page?.state === "gpu-resident" && page.arenaOffset >= 0) {
-                residentVertices += cluster.triangleCount * 3;
+        for (const page of runtime.gpu.pages) {
+            if (page.state === "gpu-resident" && page.arenaOffset >= 0) {
+                residentVertices += assetBuffers.pageVertices[page.id]!;
             }
         }
         batchState.residentDrawVertexBound = residentVertices;
