@@ -875,6 +875,9 @@ Alexandre Tokovinine under CC BY 4.0.
 PR CI runs the Node-hosted `lite-integration` Vitest project alongside unit
 tests, so loader, streaming, shared-lifetime, recovery, and render-equivalence
 regressions gate changes without requiring local visual or performance tests.
+The loader test corrupts a pinned page's payload while preserving its framing.
+When the first slice expires, the loader must yield before reporting the checksum
+failure, skip the codec and GPU upload, and destroy the unfinished arena.
 Bounded metadata mutations abort on any attempted checksum scan into an invalid
 span. Shared ordinary-PBR/MeshLoD texture tests cover both selection modes,
 target retirement, instance-buffer growth, and fenced, idempotent batch teardown.

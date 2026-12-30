@@ -92,6 +92,30 @@ describe("MeshLoD arena cleanup", () => {
         expect(device.writes).toHaveLength(2);
     });
 
+    it("yields before rejecting a corrupt pinned payload and destroys the arena without uploading", async () => {
+        const { engine, device } = createMockEngine();
+        const { decoder, modes } = createFillDecoder();
+        _setMeshLoDPageDecoder(decoder);
+        const { bytes, layout } = buildMinimalContainer();
+        const payload = layout.pageDataOffset + format.STORED_PAGE_HEADER_SIZE;
+        bytes[payload] = bytes[payload]! ^ 1;
+
+        const pause = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("scheduler", { yield: pause });
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => ++now);
+
+        await expect(loadMeshLoD(engine, bytes.buffer as ArrayBuffer, { yieldAfterMs: 1 })).rejects.toMatchObject({
+            code: "MLOD_PAGE_INTEGRITY",
+            pageId: 0,
+            byteOffset: layout.pageDataOffset,
+        });
+        expect(pause).toHaveBeenCalledOnce();
+        expect(modes).toHaveLength(0);
+        expect(device.writes).toHaveLength(0);
+        expect(device.buffers[0]!.destroyed).toBe(true);
+    });
+
     it("keeps the timer fallback without a browser scheduler", async () => {
         const { engine, device } = createMockEngine();
         vi.stubGlobal("scheduler", undefined);
