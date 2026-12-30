@@ -425,7 +425,7 @@ async function prepareCoarseResidency(
 /** Load and validate a MeshLoD asset from a resolved settings object.
  *
  *  Runs the coarse-first bootstrap: for a complete-file source it validates the
- *  whole container; for a URL it reads the header (bytes `0-65535`), then reads at
+ *  whole container; for a URL it reads the header (default bytes `0-65535`), then reads at
  *  most one continuation through `bootstrapBytes`, and validates the metadata plus
  *  pinned pages while deferring fine pages to streaming. Pinned pages are then
  *  decoded and uploaded into the immutable geometry arena; the promise resolves only
@@ -443,7 +443,8 @@ export async function _loadMeshLoD(
 
     let coarseBytes = src.completeBytes;
     if (!coarseBytes) {
-        const head = await src.read(0, BOOTSTRAP_FIRST_END, signal);
+        const end = request?.initialRangeBytes === undefined ? BOOTSTRAP_FIRST_END : request.initialRangeBytes - 1;
+        const head = await src.read(0, end, signal);
         if (src.completeBytes) {
             // The first response was a full-body 200; use the retained file.
             coarseBytes = src.completeBytes;

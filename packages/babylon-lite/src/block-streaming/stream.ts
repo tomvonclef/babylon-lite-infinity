@@ -70,7 +70,7 @@ export function createBlockStream<T, S, P>(engine: EngineContext, options: Block
         _history: new Map(),
         _failedKeys: new Set(),
         _failedSources: new Set(),
-        _pacing: { limited: false, healthy: 0, remaining: 0, spareWrites: 0 },
+        _pacing: { limited: false, healthy: 0, remaining: 0, spareWrites: 0, idle: false },
         _pending: false,
         _updating: false,
         _waking: false,
@@ -239,8 +239,12 @@ async function stage<T, S, P>(s: BlockStream<T, S, P>, p: Placement<T, S, P>): P
 }
 function reconcile<T, S, P>(s: BlockStream<T, S, P>): void {
     const o = s._options;
-    const { target, first } = plan(s._ranked, s._sources, o.budgetBytes, o.maxPlacements, o.maxPredictions, s._failedKeys, s._failedSources);
+    const { target, first, retire } = plan(s._ranked, s._sources, o.budgetBytes, o.maxPlacements, o.maxPredictions, s._failedKeys, s._failedSources);
     for (const p of s._placements.values()) {
+        if (retire?.has(p.source)) {
+            drop(s, p);
+            continue;
+        }
         if (target.has(p.block.key) || p.state === "draining") {
             continue;
         }
@@ -263,6 +267,8 @@ function reconcile<T, S, P>(s: BlockStream<T, S, P>): void {
     }
     let backgroundSources = 0,
         backgroundStages = 0;
+    let visibleBlocked = false,
+        deferUploads = false;
     const uploads = new Set<Source<S>>();
     for (const { block, tier, score } of target.values()) {
         if (s._error) {
@@ -274,20 +280,16 @@ function reconcile<T, S, P>(s: BlockStream<T, S, P>): void {
             continue;
         }
         let p = s._placements.get(key);
-        if (p?.state === "draining") {
-            continue;
-        }
         let a = s._sources.get(source);
-        if (a?.state === "draining") {
+        if (p?.state === "draining" || a?.state === "draining" || (a && retire?.has(a)) || (!p && s._placements.size >= o.maxPlacements)) {
+            visibleBlocked ||= tier === 0;
             continue;
         }
         if (!p) {
-            if (s._placements.size >= o.maxPlacements) {
-                continue;
-            }
             a ??= { cost: block.sourceBytes, copy: block.placementBytes, peak: 0, users: 0, attached: 0, controller: new AbortController(), state: "reserved" };
             const extra = charge(a, a.users + 1) - charge(a, a.users);
             if (extra > o.budgetBytes - bytes) {
+                visibleBlocked ||= tier === 0;
                 continue;
             }
             bytes += extra;
@@ -302,17 +304,20 @@ function reconcile<T, S, P>(s: BlockStream<T, S, P>): void {
         if (o.useSpareUploadBudget) {
             a.visible = first.get(source)?.tier === 0;
         }
-        if (a.upload) {
+        if (a.upload && !deferUploads) {
             uploads.add(a);
         }
-        if (a.state === "reserved" && canStart(tier, score, preparing, o.maxSourcesLoading, backgroundSources, s._pacing.limited)) {
+        const mayStart = !tier || !visibleBlocked;
+        if (mayStart && a.state === "reserved" && canStart(tier, score, preparing, o.maxSourcesLoading, backgroundSources, s._pacing.limited)) {
             preparing++;
             if (tier) {
                 backgroundSources++;
             }
             void prepare(s, block, a);
+            // Keep a synchronous first upload cancellable until the next update.
+            deferUploads ||= !!a.upload;
         }
-        if (p.state === "waiting" && a.state === "ready" && canStart(tier, score, staging, o.maxPlacementsLoading, backgroundStages, s._pacing.limited)) {
+        if (mayStart && p.state === "waiting" && a.state === "ready" && canStart(tier, score, staging, o.maxPlacementsLoading, backgroundStages, s._pacing.limited)) {
             staging++;
             if (tier) {
                 backgroundStages++;
@@ -391,6 +396,7 @@ export function confirmBlockFrame<T, S, P>(s: BlockStream<T, S, P>): void {
     if (changed) {
         report(s);
     }
+    s._pacing.idle = !s._counts.missingVisible;
 }
 
 /** Clear current failure suppression and request a new frame. */

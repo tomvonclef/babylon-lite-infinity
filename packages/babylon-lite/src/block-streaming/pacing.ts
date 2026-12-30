@@ -5,6 +5,7 @@ export interface Pacing {
     healthy: number;
     remaining: number;
     spareWrites: number;
+    idle: boolean;
 }
 export function sample(p: Pacing, frame: BlockFrame): void {
     const interval = (frame.intervalMs ?? 0) > 200 ? null : frame.intervalMs;
@@ -62,7 +63,7 @@ export function enqueue(owner: Owner, pacing: Pacing, bytes: number, submit: () 
             return;
         }
         // Only a confirmed frame opens this gate. Charge before submitting, including on failure.
-        if (pacing.spareWrites && owner.visible && bytes <= pacing.remaining) {
+        if (pacing.spareWrites && (owner.visible || pacing.idle) && bytes <= pacing.remaining) {
             pacing.spareWrites--;
             pacing.remaining -= bytes;
             submit();

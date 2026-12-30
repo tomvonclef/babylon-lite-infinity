@@ -27,6 +27,7 @@ export function plan<T>(
     const target = new Map<string, Rank<T>>();
     const first = new Map<string, Rank<T>>();
     const counts = new Map<string, number>();
+    let retire: Set<Capacity> | undefined;
     for (const rank of ranked) {
         if (target.size >= limit) {
             break;
@@ -35,8 +36,14 @@ export function plan<T>(
         if (failedKeys.has(key) || failedSources.has(source) || (rank.tier === 2 && !predictions)) {
             continue;
         }
-        const capacity = sources.get(source) ?? { cost: sourceBytes, copy: placementBytes, peak: 0 };
+        const live = sources.get(source);
         const count = counts.get(source) ?? 0;
+        // If retaining this source excludes even its first user, plan the fresh batch
+        // now, before a lower-priority source can take the reclaimed space.
+        if (!count && live && live.peak > 1 && charge(live, 1) > budget && sourceBytes + placementBytes <= budget) {
+            (retire ??= new Set()).add(live);
+        }
+        const capacity = live && !retire?.has(live) ? live : { cost: sourceBytes, copy: placementBytes, peak: 0 };
         const delta = charge(capacity, count + 1) - charge(capacity, count);
         if (delta > budget) {
             continue;
@@ -51,5 +58,5 @@ export function plan<T>(
             predictions--;
         }
     }
-    return { target, first };
+    return { target, first, retire };
 }

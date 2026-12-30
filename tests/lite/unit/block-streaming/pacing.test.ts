@@ -61,7 +61,7 @@ it("caps between-frame writes and rejects cancellations before submission", asyn
 it("queues offscreen, limited, unconfirmed and default-mode uploads", async () => {
     for (const mode of ["offscreen", "limited", "unconfirmed", "default"]) {
         const { tick, send, submits, stream, close } = controlledUploads(mode !== "default");
-        const list = [tile("a", mode === "offscreen" ? 1 : 0)];
+        const list = mode === "offscreen" ? [tile("a", 1), tile("visible")] : [tile("a")];
         tick(list, [view()], mode === "limited" ? 25 : 16);
         if (mode === "unconfirmed") {
             updateBlockStream(stream, [view()], { nowMs: 32, intervalMs: 16, renderMs: 4 });
@@ -76,6 +76,32 @@ it("queues offscreen, limited, unconfirmed and default-mode uploads", async () =
     }
 });
 
+it("allows idle prefetches to use spare capacity after visible demand is met", async () => {
+    const { tick, send, submits, close } = controlledUploads();
+    tick([tile("a", 1)]);
+    await send.get("a")!(1);
+    expect(submits).toEqual(["a"]);
+    await close();
+});
+it("never lets warm work overtake a synchronous visible upload, including copies", async () => {
+    const submitted: string[] = [];
+    const { tick, stream } = fixture({
+        prepare: async (block, _, upload) => {
+            await upload(8 * 1024 * 1024, () => submitted.push(block.key));
+            return block.source;
+        },
+    });
+    const warm = tile("warm", 1);
+    const list = [tile("a"), warm, tile("z", 1, "a")];
+    tick([warm]);
+    tick(list);
+    expect(submitted).toEqual([]);
+    tick(list);
+    expect(submitted).toEqual(["a"]);
+    tick(list);
+    expect(submitted).toEqual(["a", "warm"]);
+    await disposeBlockStream(stream);
+});
 it("keeps the gate closed behind an upload queued synchronously during preparation", async () => {
     const submitted: string[] = [];
     const list = [tile("a"), tile("b")];

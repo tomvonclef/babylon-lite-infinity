@@ -218,7 +218,12 @@ suffix, so each primitive retains its own material and transform.
 
 ## 7. Range loading and coarse bootstrap
 
-`mesh-lod-range-source.ts` requests bytes `0-65535` first, then at most one
+The loader requests bytes `0-65535` first by default. Set
+`request.initialRangeBytes` to a safe integer of at least 65536 to cover
+a larger known prefix in one request. Servers may clamp the end to EOF.
+Bytes beyond the declared bootstrap extent in a partial response are
+discarded and may later need downloading again, so choose a size supported
+by the dataset and transport. The loader makes at most one
 continuation through the declared bootstrap extent. It validates the
 `Content-Range`, body length, file size, and identity encoding on `206`;
 a complete `200` response is retained rather than downloaded repeatedly.

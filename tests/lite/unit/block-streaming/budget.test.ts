@@ -1,7 +1,39 @@
 import { it, expect } from "vitest";
-import { fixture, tile } from "./fixture.js";
+import { deferred, fixture, tile } from "./fixture.js";
 import { charge } from "../../../../packages/babylon-lite/src/block-streaming/budget.js";
 
+it("plans a fresh visible copy before warming an unrelated source", async () => {
+    const { tick, load, stream, calls } = fixture({ budgetBytes: 10 });
+    const copies = ["x", "y", "z"].map((key) => ({ ...tile(key, 0, "shared"), sourceBytes: 0 }));
+    await load(copies);
+    tick([
+        { ...tile("a"), sourceBytes: 3 },
+        { ...tile("b", 0, "shared"), sourceBytes: 0 },
+        { ...tile("warm", 1), sourceBytes: 1 },
+    ]);
+    expect(calls).toContain("release shared");
+    expect([...stream._sources.keys()]).toEqual(["a", "shared"]);
+    expect(stream.stats).toMatchObject({ reservedBytes: 9, deferredVisible: 0 });
+});
+it("reserves the last source slot for a visible block blocked by retiring bytes", async () => {
+    const pending = deferred<string>();
+    const { tick, stream, o } = fixture({ budgetBytes: 10, maxSourcesLoading: 1, stage: () => pending.promise });
+    const old = { ...tile("old"), sourceBytes: 5 };
+    const next = [
+        { ...tile("next"), sourceBytes: 5 },
+        { ...tile("warm", 1), sourceBytes: 2, placementBytes: 0 },
+    ];
+    tick([old]);
+    await Promise.resolve();
+    tick([old]);
+    tick(next);
+    expect(o.prepare).toHaveBeenCalledTimes(1);
+    pending.resolve("old");
+    await pending.promise;
+    tick(next);
+    expect(stream._sources.get("next")?.state).toBe("preparing");
+    expect(stream._sources.get("warm")?.state).toBe("reserved");
+});
 it("shares the peak allocation until the last placement leaves", async () => {
     const { tick, stream, load, calls, o } = fixture({ budgetBytes: 22 });
     const copies = ["a", "b", "c", "d"].map((k) => tile(k, 0, "same"));

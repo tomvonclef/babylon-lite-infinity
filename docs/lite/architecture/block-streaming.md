@@ -353,7 +353,11 @@ continues to use the existing renderer path. Budget separately for
    the existing watermark if retaining that source. Charge the first target user
    for the full retained capacity. Skip a candidate that would exceed either
    limit and continue scanning. This allows a smaller block to use the remainder.
-   A source with no target users can be retired completely.
+   If even the first user cannot fit a retained peak but can fit from cold,
+   plan that source at its cold cost and mark the old allocation for full
+   retirement. Never hand a ticket across that boundary. A draining stage
+   keeps the real charge until it settles. Do not start new background
+   work while visible admission is blocked by that cleanup.
 2. Identify shared sources with both departing and incoming users before
    removing anyone. If the last user can be removed synchronously, transfer its
    reservation to the highest-ranked eligible replacement of the same source
@@ -481,7 +485,9 @@ When a visible request is waiting, stop launching lower priorities in that pool.
   on every exit. Before calling `submit`, recheck ownership and the source ticket,
   then detach the item and listener. A later abort cannot undo a submission or
   affect a replacement. No polling or extra frame is needed.
-- Drain in current priority order on update. Start with 8 MiB per update in
+- Drain in current priority order on update. A preparation that queues its
+  first write synchronously reserves its place ahead of lower priority
+  uploads. Submit it on the following update so cancellation can intervene. Start with 8 MiB per update in
   normal mode and 2 MiB in limited mode. Allow one oversized first item for
   progress, then stop. Otherwise stop before the first item that would exceed
   the remaining allowance. Leave it queued and request another frame. Split
@@ -492,7 +498,9 @@ When a visible request is waiting, stop launching lower priorities in that pool.
   uploads, stage builds and driver work remain separate.
 - Hosts that allow texture writes outside the update callback can opt into
   `useSpareUploadBudget`. After confirmation on a healthy frame, a visible
-  source may submit synchronously when its upload becomes ready. Use only the
+  source may submit synchronously when its upload becomes ready. When
+  all visible placements are resident, prefetches may also use the spare
+  capacity. Use only the
   bytes left by the ordered drain, with at most eight additional submissions
   shared across sources. Never grant a second oversized item. The first
   upload that needs to queue closes this allowance until the next confirmed
