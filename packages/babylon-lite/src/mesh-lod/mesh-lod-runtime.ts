@@ -407,7 +407,8 @@ async function prepareCoarseResidency(
             try {
                 decoded = decodeMeshLoDPage(stored, record, decoder);
             } catch (cause) {
-                const error = cause as MeshLoDError;
+                // The decoder sees one page. Say which one, and where it is in the file.
+                const error: MeshLoDError = Object.assign(cause as MeshLoDError, { pageId: id, byteOffset: record.offset });
                 page.state = "terminal-failed";
                 page.terminalError = error;
                 throw error; // A pinned failure fails initialization (architecture 11.3).
@@ -468,7 +469,8 @@ export async function _loadMeshLoD(
     }
 
     const sliceStart = settings.yieldAfterMs ? performance.now() : 0;
-    const parsed = parseMeshLoDContainer(coarseBytes);
+    // Decoding verifies each pinned page within its own slice, just before use.
+    const parsed = parseMeshLoDContainer(coarseBytes, true);
     if (src.totalBytes !== null && src.totalBytes !== parsed.header.totalFileBytes) {
         throw createMeshLoDError("MLOD_TRUNCATED", "transport total disagrees with the declared file size", { expected: parsed.header.totalFileBytes, actual: src.totalBytes });
     }

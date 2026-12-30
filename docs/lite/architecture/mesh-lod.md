@@ -160,8 +160,20 @@ The reader computes reflected CRC32C by slicing eight bytes at a time.
 At first use it builds eight 256-entry tables (8 KiB total). A range can
 start at any byte of the supplied view. Each step folds two little-endian
 words into the checksum and the original byte loop handles any tail.
-The parser and decoder each verify the bytes they consume, including
-when a loader yields between those checks.
+Keep the tables, the reads and the running value signed. The same loop with
+unsigned values ran at half the speed in Node 22 and Chromium 153 (1.05 GB/s
+instead of 2.13 GB/s on an Apple M3), probably because they can leave V8's
+32-bit integer range. Only the returned checksum is unsigned.
+
+The parser verifies the header, directory and metadata sections, and by
+default every page present in the supplied bytes. `loadMeshLoD` calls
+`parseMeshLoDContainer(bytes, true)` to leave the pinned pages' checksums to
+`decodeMeshLoDPage`, which verifies each page immediately before reading it.
+Every pinned page is still checked before upload, but in its own slice
+instead of in one scan of the whole bootstrap. The parser continues to check
+pinned page framing, and the checksum and framing of any fine pages in a
+complete file. A corrupt pinned page rejects the load with
+`MLOD_PAGE_INTEGRITY`, its page ID and its file offset, and destroys the arena.
 
 Hierarchy, group, and cluster sphere centers must contain only finite float32
 values, and their radii must be finite and nonnegative. Metadata parsing rejects

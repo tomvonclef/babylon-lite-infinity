@@ -71,6 +71,27 @@ describe("MeshLoD arena cleanup", () => {
         expect(device.writes).toHaveLength(2);
     });
 
+    it("checks each pinned page once, in the slice that decodes it", async () => {
+        const { engine, device } = createMockEngine();
+        const bytes = source();
+        const parsed = format.parseMeshLoDContainer(new Uint8Array(bytes));
+        const parse = vi.spyOn(format, "parseMeshLoDContainer").mockReturnValueOnce({ ...parsed, pageRecords: [...parsed.pageRecords, ...parsed.pageRecords] });
+        const steps: string[] = [];
+        const crc32c = format.crc32c;
+        vi.spyOn(format, "crc32c").mockImplementation((...args) => {
+            steps.push("check");
+            return crc32c(...args);
+        });
+        vi.stubGlobal("scheduler", { postTask: () => Promise.resolve(steps.push("yield")) });
+        let now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => (now += 2));
+        await loadMeshLoD(engine, bytes, { yieldAfterMs: 1 });
+        // The parser leaves the check to the decoder, so nothing scans all the pages at once.
+        expect(parse).toHaveBeenCalledWith(expect.any(Uint8Array), true);
+        expect(steps).toEqual(["yield", "check", "yield", "check"]);
+        expect(device.writes).toHaveLength(2);
+    });
+
     it("keeps the timer fallback without a browser scheduler", async () => {
         const { engine, device } = createMockEngine();
         vi.stubGlobal("scheduler", undefined);

@@ -153,8 +153,9 @@ large initial load. The example checks elapsed time before each pinned page and
 yields after 4 ms. When a slice takes at least twice that long or the same load
 yields again, Infinity prefers a fresh user-visible browser task so other work
 can run between pages. Parsing the metadata and decoding one page can each take longer.
-Omit the option to load without yielding. The loader checks CRC32C on the same data
-in both modes. The option leaves fine-page streaming and memory limits unchanged.
+Omit the option to load without yielding. Both modes verify every pinned page's
+CRC32C just before decoding it. The option leaves fine-page streaming and memory
+limits unchanged.
 
 For long trips, create the engine with both `useHighPrecisionMatrix: true` and
 `useFloatingOrigin: true` before creating the camera and instances. Keep local

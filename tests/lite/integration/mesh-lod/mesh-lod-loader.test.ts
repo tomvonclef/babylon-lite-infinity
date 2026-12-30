@@ -286,6 +286,17 @@ describe("loadMeshLoD — pinned failure", () => {
             threw = error;
         }
         expect(isMeshLoDError(threw) && threw.code).toBe("MLOD_PAGE_INTEGRITY");
+        expect(threw).toMatchObject({ pageId: parsed.pageRecords.indexOf(pinned), byteOffset: pinned.offset });
+    });
+
+    it("still rejects a complete file with a corrupt fine page before loading", async () => {
+        const bytes = statueBytes();
+        const pages = parseMeshLoDContainer(bytes).pageRecords;
+        const fine = pages.findIndex((page) => !page.pinned);
+        bytes[pages[fine]!.offset + 96] = bytes[pages[fine]!.offset + 96]! ^ 0xff;
+        const { engine, device } = createMockEngine();
+        await expect(loadMeshLoD(engine, sourceBuffer(bytes))).rejects.toMatchObject({ code: "MLOD_PAGE_INTEGRITY", pageId: fine });
+        expect(device.buffers).toHaveLength(0);
     });
 
     it("maps a decoder failure to MLOD_DECODER_FAILURE", async () => {
