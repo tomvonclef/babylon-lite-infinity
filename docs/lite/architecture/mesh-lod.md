@@ -566,11 +566,28 @@ Cone rejection must follow that normalized exterior on both selection paths.
 Selection work queues, group bitsets, selected-cluster pairs, page-demand
 words, expanded draw vertices, and 16-byte indirect draw arguments are
 transient. The renderer rebuilds storage bindings make-before-break when
-a draw buffer grows. Before selection, the draw buffer reserves the sum of
-resident cluster vertices for the currently visible instances, capped at the
-device's storage-buffer limit. This envelope includes mutually exclusive LODs,
-but exceeding it alone is not an error: the selected cut can still fit the
-device. Selection checks the actual cut against the draw capacity; if it
+a draw buffer grows. Before selection, the draw buffer reserves the smaller of
+two vertex counts for each currently visible instance, capped at the device's
+storage-buffer limit:
+
+- The sum over resident clusters. It covers a partly loaded asset.
+- `maxMeshLoDCutTriangles` × 3, a limit on any cut. A cluster draws when its own
+  group is selected and the finer group it replaces is not. So a group contributes
+  either its own finest clusters or the clusters simplified from it, never both.
+  Summing the larger of the two over all groups bounds every combination of
+  residency, hysteresis and visibility.
+
+Never use the source triangle count as the limit. Skipped levels can overlap, and
+random selections of the Knox3D city drew up to 1.31 times the source.
+
+Each vertex takes 8 bytes: its arena word offset and instance slot. A debug view
+appends the cluster ID and attribute for 16 bytes. `meshLoDDrawWords(mode)` gives
+the stride. The expansion shader reads the mode from `params.execution.x` and the
+vertex shader from `material.misc.y`. Both are written for the same frame. Entering
+a debug view can grow the buffer, and leaving it keeps the larger one.
+
+A reservation above the device limit is not an error in itself: the selected cut
+can still fit. Selection checks the actual cut against the draw capacity; if it
 cannot fit, the whole draw is suppressed rather than drawing a partial cut,
 and a device-limit error is surfaced after GPU readback. In GPU mode, the
 material packet keeps only a minimal placeholder for its unused CPU draw

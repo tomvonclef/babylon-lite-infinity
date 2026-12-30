@@ -51,7 +51,7 @@ import type {
 import { holdMeshLoDPages, publishMeshLoDGpuReadback, queueMeshLoDFrame } from "./mesh-lod-runtime.js";
 import type { MeshLoDPageDemand } from "./mesh-lod-scheduler.js";
 import selectionWgsl from "./mesh-lod-selection.wgsl?raw";
-import { meshLoDClusterDebugAttr, meshLoDConeDebugAttr, meshLoDPageRequestCode, meshLoDPageResidencyCode } from "../material/pbr/pbr-mesh-lod-debug.js";
+import { meshLoDClusterDebugAttr, meshLoDConeDebugAttr, meshLoDDrawWords, meshLoDPageRequestCode, meshLoDPageResidencyCode } from "../material/pbr/pbr-mesh-lod-debug.js";
 
 // ─── Record word/byte layouts (architecture §12.1) ───────────────────
 
@@ -580,7 +580,7 @@ export interface MeshLoDGpuExpansionInput {
 }
 
 export interface MeshLoDGpuExpansionResult {
-    /** 4 words per expanded vertex: arena vertex-word offset, cluster ID, slot, flags. */
+    /** Per expanded vertex: arena vertex-word offset and slot, then cluster ID and attribute in a debug view. */
     readonly drawVertices: Uint32Array;
     readonly vertexCount: number;
     readonly overflow: boolean;
@@ -605,7 +605,8 @@ export function meshLoDTriangleIndex(index: number, handedness: number): number 
 export function runMeshLoDGpuExpansion(input: MeshLoDGpuExpansionInput): MeshLoDGpuExpansionResult {
     const cwo = input.clusterWordOffset ?? 0;
     const cap = input.drawVertexCapacity;
-    const draw = new Uint32Array(Math.max(cap, 0) * 4);
+    const drawWords = meshLoDDrawWords(input.debugMode ?? 0);
+    const draw = new Uint32Array(Math.max(cap, 0) * drawWords);
     let vertexCount = 0;
     let overflow = false;
     for (const { clusterId, instanceId } of input.selected) {
@@ -653,11 +654,13 @@ export function runMeshLoDGpuExpansion(input: MeshLoDGpuExpansionInput): MeshLoD
                 continue;
             }
             const localVertex = readArenaU16(input.arena, arenaIndexByte + (clusterIndexOffset + meshLoDTriangleIndex(k, handedness)) * 2);
-            const o = dst * 4;
+            const o = dst * drawWords;
             draw[o] = arenaVertexWord + localVertex * VERTEX_WORDS;
-            draw[o + 1] = clusterId;
-            draw[o + 2] = instanceId;
-            draw[o + 3] = debug;
+            draw[o + 1] = instanceId;
+            if (mode) {
+                draw[o + 2] = clusterId;
+                draw[o + 3] = debug;
+            }
         }
         vertexCount += indexCount;
     }
@@ -722,10 +725,31 @@ export interface MeshLoDGpuAssetBuffers {
     readonly pageCount: number;
     /** Vertices drawn if every cluster in a page is selected. */
     readonly pageVertices: Uint32Array;
+    /** Vertices that no combination of selected groups can exceed. */
+    readonly maxCutVertices: number;
     /** Residency generation of the last page-state upload, to skip redundant writes. */
     residencyEpoch: number;
     /** Total bytes across the owned buffers, for diagnostics only. */
     readonly byteLength: number;
+}
+
+/** The most triangles that any set of selected groups can draw, whatever is resident.
+ *
+ *  A group's clusters are drawn if the group is selected, except those standing in for a
+ *  selected finer group. So each group is drawn either as its own finest clusters or as
+ *  the simplified ones made from it, never both, and the larger of the two bounds it.
+ *  The source triangle count is no bound: skipped levels can overlap. */
+export function maxMeshLoDCutTriangles(clusters: readonly MeshLoDCluster[], groupCount: number): number {
+    const finest = new Float64Array(groupCount);
+    const simplified = new Float64Array(groupCount);
+    for (const { groupId, refinedGroupId, triangleCount } of clusters) {
+        if (refinedGroupId < 0) {
+            finest[groupId]! += triangleCount;
+        } else {
+            simplified[refinedGroupId]! += triangleCount;
+        }
+    }
+    return finest.reduce((sum, count, g) => sum + Math.max(count, simplified[g]!), 0);
 }
 
 /** Build (once) and return the shared per-asset GPU buffers, caching them on the
@@ -780,6 +804,7 @@ export function getMeshLoDGpuAssetBuffers(engine: EngineContext, runtime: MeshLo
         clusterCount: runtime.clusters.length,
         pageCount: runtime.gpu.pages.length,
         pageVertices,
+        maxCutVertices: maxMeshLoDCutTriangles(runtime.clusters, runtime.groups.length) * 3,
         residencyEpoch: residencySignature(runtime),
         byteLength: meta.byteLength + pageState.byteLength,
     };
@@ -1201,6 +1226,8 @@ export interface MeshLoDGpuBatchState {
     drawArgsBuffer: GPUBuffer | null;
     expandBindGroup: GPUBindGroup | null;
     drawVertexCapacity: number;
+    /** Words per draw vertex that `drawVertexCapacity` assumes. */
+    drawWords: number;
     boundArena: GPUBuffer | null;
     /** Resident vertex sum per visible instance, recomputed when page residency changes. */
     residentDrawVertexBound: number;
@@ -1237,6 +1264,7 @@ export function createMeshLoDGpuBatchState(): MeshLoDGpuBatchState {
         drawArgsBuffer: null,
         expandBindGroup: null,
         drawVertexCapacity: 0,
+        drawWords: 2,
         boundArena: null,
         residentDrawVertexBound: 0,
         residentDrawEpoch: -1,
@@ -1251,6 +1279,7 @@ function ensureMeshLoDBatchBuffers(
     state: MeshLoDGpuBatchState,
     instanceCapacity: number,
     drawVertexCapacity: number,
+    drawWords: number,
     assetBuffers: MeshLoDGpuAssetBuffers
 ): void {
     const device = engine._device;
@@ -1261,7 +1290,7 @@ function ensureMeshLoDBatchBuffers(
     const selectedCapacity = Math.max(1, Math.min(assetBuffers.clusterCount * capacity, Math.floor((storageLimit - 4) / 8)));
     checkedStorageSize(engine, Math.max(capacity * assetBuffers.groupCount, 1) * 4, "mesh-lod-group-state");
     checkedStorageSize(engine, (selectedCapacity * 2 + 1) * 4, "mesh-lod-selected");
-    checkedStorageSize(engine, drawVertexCapacity * 16, "mesh-lod-draw-vertices");
+    checkedStorageSize(engine, drawVertexCapacity * drawWords * 4, "mesh-lod-draw-vertices");
     if (state.device !== device) {
         state.groupStateBuffer = state.selectedBuffer = state.controlBuffer = state.paramsBuffer = null;
         state.drawVertexBuffer = state.drawArgsBuffer = null;
@@ -1293,6 +1322,11 @@ function ensureMeshLoDBatchBuffers(
         state.paramsBuffer = device.createBuffer({ label: "mesh-lod-params", size: PARAMS_ALLOC, usage: BU.UNIFORM | BU.COPY_DST });
         state.bindGroup = state.expandBindGroup = null;
     }
+    if (state.drawWords !== drawWords) {
+        // Entering or leaving a debug view fits a different number of vertices in the same buffer.
+        state.drawVertexCapacity = Math.floor((state.drawVertexCapacity * state.drawWords) / drawWords);
+        state.drawWords = drawWords;
+    }
     const growInstances = instanceCapacity > state.instanceCapacity || !state.groupStateBuffer || !state.selectedBuffer;
     const growDraw = drawVertexCapacity > state.drawVertexCapacity || !state.drawVertexBuffer;
     if (!growInstances && !growDraw) {
@@ -1310,7 +1344,7 @@ function ensureMeshLoDBatchBuffers(
             selected = checkedStorageBuffer(engine, (selectedCapacity * 2 + 1) * 4, "mesh-lod-selected");
         }
         if (growDraw) {
-            drawVertex = checkedStorageBuffer(engine, drawVertexCapacity * 16, "mesh-lod-draw-vertices");
+            drawVertex = checkedStorageBuffer(engine, drawVertexCapacity * drawWords * 4, "mesh-lod-draw-vertices");
         }
     } catch (error) {
         groupState?.destroy();
@@ -1837,8 +1871,8 @@ export function queueMeshLoDGpuSelection(
     const instanceCount = uploadMeshLoDInstances(engine, instanceState, instances, frame.worldOrigin);
     syncMeshLoDPageState(engine, assetBuffers, runtime);
     // A newly uploaded fine page can change the cut on this frame. Every selected
-    // cluster belongs to a resident page, so the resident sum across visible
-    // instances covers the cut even though it includes mutually exclusive LODs.
+    // cluster belongs to a resident page, so the resident sum across visible instances
+    // covers the cut. Once most levels are resident, the cut limit is the smaller bound.
     if (batchState.device !== engine._device || batchState.residentDrawEpoch !== assetBuffers.residencyEpoch) {
         let residentVertices = 0;
         for (const page of runtime.gpu.pages) {
@@ -1846,14 +1880,15 @@ export function queueMeshLoDGpuSelection(
                 residentVertices += assetBuffers.pageVertices[page.id]!;
             }
         }
-        batchState.residentDrawVertexBound = residentVertices;
+        batchState.residentDrawVertexBound = Math.min(residentVertices, assetBuffers.maxCutVertices);
         batchState.residentDrawEpoch = assetBuffers.residencyEpoch;
     }
     const visibleCount = instances.reduce((count, instance) => count + (instance.visible ? 1 : 0), 0);
     const limits = engine._device.limits;
-    const maxVertices = Math.min(Math.floor(Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize) / 48) * 3, 0x3fffffff);
+    const drawWords = meshLoDDrawWords(frame.debugMode ?? 0);
+    const maxVertices = Math.min(Math.floor(Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize) / (drawWords * 12)) * 3, 0x3fffffff);
     const drawVertexCapacity = Math.max(3, Math.min(batchState.residentDrawVertexBound * visibleCount, maxVertices));
-    ensureMeshLoDBatchBuffers(engine, batchState, instanceState.capacity, drawVertexCapacity, assetBuffers);
+    ensureMeshLoDBatchBuffers(engine, batchState, instanceState.capacity, drawVertexCapacity, drawWords, assetBuffers);
     meshLoDDispatchSize(batchState.selectedCapacity, limits.maxComputeWorkgroupsPerDimension);
     ensureMeshLoDBindGroup(engine, batchState, pipelines, assetBuffers, instanceState, runtime.gpu.arena.buffer);
     // Reuse skips compute, never page holds, residency sync or camera-relative uploads.

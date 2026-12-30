@@ -53,10 +53,10 @@ import type * as PbrFog from "./pbr-fog-wgsl.js";
 import { composeMeshLoDWgsl, meshLoDShaderKey } from "./pbr-mesh-lod-compose.js";
 import type { ToneMapping } from "./tone-mapping.js";
 import { StandardToneMapping } from "./tone-mapping.js";
-import { meshLoDClusterDebugAttr, meshLoDConeDebugAttr, meshLoDDebugModeCode, meshLoDPageRequestCode, meshLoDPageResidencyCode } from "./pbr-mesh-lod-debug.js";
+import { meshLoDClusterDebugAttr, meshLoDConeDebugAttr, meshLoDDebugModeCode, meshLoDDrawWords, meshLoDPageRequestCode, meshLoDPageResidencyCode } from "./pbr-mesh-lod-debug.js";
 import { _rightHanded } from "#coordinate-system";
 
-const DRAW_VERTEX_STRIDE = 16; // 4 × u32
+const DRAW_VERTEX_STRIDE = 16; // room for a debug view's 4 × u32. Other views pack 2
 const INSTANCE_STRIDE = 128; // world mat4 (64) + 3 normal-matrix vec4 (48) + pad (16)
 const VERTEX_WORDS = 6; // 24-byte packed vertex / 4
 const MATERIAL_UBO_BYTES = 80; // 5 × vec4
@@ -417,6 +417,7 @@ function syncMaterialUbo(engine: EngineContext, packet: MeshLoDBatchPacket, mate
 function updatePacketCpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet: MeshLoDBatchPacket, context: DrawUpdateContext): void {
     const runtime = batch.asset._runtime;
     const debugMode = meshLoDDebugModeCode(runtime.debugView);
+    const drawWords = meshLoDDrawWords(debugMode);
     const selections = selectMeshLoDBatch(batch, context, packet.cpuHistory);
     // Feed this frame's fine-page demand + frame references to the streaming engine.
     driveMeshLoDStreaming(batch, selections, packet);
@@ -479,11 +480,13 @@ function updatePacketCpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet
             selectedMeshlets++;
             for (let k = 0; k < count; k++) {
                 const localVertex = indices[start + meshLoDTriangleIndex(k, handedness)]!;
-                const o = vertexCount * 4;
+                const o = vertexCount * drawWords;
                 draw[o] = arenaWordBase + localVertex * VERTEX_WORDS;
-                draw[o + 1] = clusterId;
-                draw[o + 2] = localInstance;
-                draw[o + 3] = debugAttr;
+                draw[o + 1] = localInstance;
+                if (debugMode) {
+                    draw[o + 2] = clusterId;
+                    draw[o + 3] = debugAttr;
+                }
                 vertexCount++;
             }
         }
@@ -493,7 +496,7 @@ function updatePacketCpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet
         engine._device.queue.writeBuffer(packet.instanceBuffer, 0, inst.buffer, inst.byteOffset, instanceIndex * INSTANCE_STRIDE);
     }
     if (vertexCount > 0) {
-        engine._device.queue.writeBuffer(packet.drawVertexBuffer, 0, draw.buffer, draw.byteOffset, vertexCount * DRAW_VERTEX_STRIDE);
+        engine._device.queue.writeBuffer(packet.drawVertexBuffer, 0, draw.buffer, draw.byteOffset, vertexCount * drawWords * 4);
     }
     packet.indirectScratch[0] = vertexCount;
     packet.indirectScratch[1] = 1;

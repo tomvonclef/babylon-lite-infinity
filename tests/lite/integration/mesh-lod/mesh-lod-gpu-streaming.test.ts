@@ -590,7 +590,7 @@ describe("MeshLoD GPU streaming — demand readback + adaptive draw growth", () 
 
     it("caps an oversized resident envelope without rejecting a small selected cut or hidden instances", async () => {
         const limitBytes = 128 * 1024 * 1024;
-        harness = await setup({ limitBytes, instanceCount: 20, visibleCount: 1 });
+        harness = await setup({ limitBytes, instanceCount: 40, visibleCount: 1 });
         const initialDraw = (harness.engine._device as unknown as { buffers: MockBuffer[] }).buffers.find((buffer) => buffer.label === "mesh-lod-draw-vertices");
         expect(initialDraw?.size).toBe(3 * 16); // the GPU packet does not allocate a coarse CPU draw stream
         harness.flush();
@@ -605,18 +605,36 @@ describe("MeshLoD GPU streaming — demand readback + adaptive draw growth", () 
         }
         harness.flush();
         const residentVertices = runtime.clusters.reduce((count, cluster) => count + cluster.triangleCount * 3, 0);
-        expect(residentVertices * harness.instances.length * 16).toBeGreaterThan(limitBytes);
-        expect(state.drawVertexCapacity).toBe(residentVertices);
+        const cutVertices = runtime.gpuSelection!.maxCutVertices;
+        expect(cutVertices).toBeLessThan(residentVertices); // no cut draws every level of detail
+        expect(cutVertices * harness.instances.length * 8).toBeGreaterThan(limitBytes);
+        expect(state.drawVertexCapacity).toBe(cutVertices);
+        expect((state.drawVertexBuffer as unknown as MockBuffer).size).toBe(cutVertices * 8);
+
+        // A debug view needs wider records. Leaving it reuses the larger buffer.
+        runtime.debugView = "lod-depth";
+        harness.flush();
+        expect(state.drawVertexCapacity).toBe(cutVertices);
+        const debugBuffer = state.drawVertexBuffer as unknown as MockBuffer;
+        expect(debugBuffer.size).toBe(cutVertices * 16);
+        runtime.debugView = "none";
+        harness.flush();
+        expect(state.drawVertexBuffer).toBe(debugBuffer);
+        expect(state.drawVertexCapacity).toBe(cutVertices * 2);
 
         harness.instances[1]!.visible = true;
         harness.flush();
-        expect(state.drawVertexCapacity).toBe(residentVertices * 2); // visibility changed without a residency change
+        expect(state.drawVertexCapacity).toBe(cutVertices * 2);
+
+        harness.instances[2]!.visible = true;
+        harness.flush();
+        expect(state.drawVertexCapacity).toBe(cutVertices * 3); // visibility changed without a residency change
 
         for (const instance of harness.instances) {
             instance.visible = true;
         }
         harness.flush(); // A coarse selected cut fits even though the resident envelope does not.
-        expect(state.drawVertexCapacity).toBe(Math.floor(limitBytes / 48) * 3);
+        expect(state.drawVertexCapacity).toBe(Math.floor(limitBytes / 24) * 3);
         expect((state.drawVertexBuffer as unknown as MockBuffer).size).toBeLessThanOrEqual(limitBytes);
 
         const records = new Float32Array(harness.instances.length * INSTANCE_WORDS);

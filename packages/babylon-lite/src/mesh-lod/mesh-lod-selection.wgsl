@@ -345,7 +345,7 @@ fn clampSelectedCount() {
 //    cluster (the dispatch launches only when the entire cut fits, so every
 //    workgroup is active) reserves triangleCount*3 draw vertices atomically, then all
 //    lanes decode packed u16 local indices in the geometry arena into absolute vertex-
-//    word offsets and 16-byte draw-vertex records. No vertex/index buffer is bound. ──
+//    word offsets and 8-byte draw-vertex records (16 bytes in a debug view). No vertex/index buffer is bound. ──
 @group(0) @binding(8) var<storage, read> arena: array<u32>;
 @group(0) @binding(9) var<storage, read_write> drawVertices: array<u32>;
 @group(0) @binding(10) var<storage, read_write> drawArgs: array<atomic<u32>>;
@@ -376,6 +376,7 @@ fn expandClusters(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocati
   // RH/CCW source triangles need swapping for positive determinants in Lite's LH view.
   let reverseWinding = instances[slot * INSTANCE_WORDS + 23u] > 0.0;
   let drawCapacity = params.control.z;
+  let drawWords = select(2u, 4u, params.execution.x != 0u);
   let groupId = metaBuf[cBase + 5u];
   let gBase = params.offsets.y + groupId * GROUP_WORDS;
   var debug = 0u;
@@ -400,11 +401,13 @@ fn expandClusters(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocati
     let corner = k % 3u;
     let sourceIndex = select(k, k + 3u - 2u * corner, reverseWinding && corner != 0u);
     let localVertex = readLocalIndex(arenaIndexByte + (clusterIndexOffset + sourceIndex) * 2u);
-    let o = dst * 4u;
+    let o = dst * drawWords;
     drawVertices[o] = arenaVertexWord + localVertex * VERTEX_WORDS;
-    drawVertices[o + 1u] = clusterId;
-    drawVertices[o + 2u] = slot;
-    drawVertices[o + 3u] = debug; // observational; never affects selection or residency
+    drawVertices[o + 1u] = slot;
+    if (drawWords == 4u) { // observational; never affects selection or residency
+      drawVertices[o + 2u] = clusterId;
+      drawVertices[o + 3u] = debug;
+    }
   }
 }
 

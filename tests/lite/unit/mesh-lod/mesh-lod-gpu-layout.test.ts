@@ -20,6 +20,7 @@ import {
     createMeshLoDGpuInstanceState,
     ensureMeshLoDInstanceCapacity,
     getMeshLoDGpuAssetBuffers,
+    maxMeshLoDCutTriangles,
     packClusters,
     packGroups,
     packHierarchyNodes,
@@ -345,6 +346,33 @@ describe("MeshLoD GPU asset buffers", () => {
         expect(buffers.groupWordOffset).toBe(NODE_WORDS);
         expect(buffers.clusterWordOffset).toBe(NODE_WORDS + GROUP_WORDS);
         expect(buffers.pageRefWordOffset).toBe(NODE_WORDS + GROUP_WORDS + CLUSTER_WORDS);
+    });
+
+    it("bounds every possible cut, including overlapping levels that exceed the source", () => {
+        // [group, finer group it replaces, triangles]. Levels 0 to 3 of one chain, plus an uneven branch.
+        const rows = [
+            [0, -1, 100],
+            [1, 0, 60],
+            [2, 1, 40],
+            [3, 2, 30],
+            [1, -1, 7],
+            [4, 0, 9],
+        ];
+        const clusters = rows.map(([groupId, refinedGroupId, triangleCount]) => makeCluster({ groupId, refinedGroupId, triangleCount }));
+        let worst = 0;
+        for (let on = 0; on < 1 << 5; on++) {
+            const selected = (group: number): boolean => group >= 0 && (on & (1 << group)) !== 0;
+            worst = Math.max(
+                worst,
+                rows.reduce((sum, [group, finer, triangles]) => sum + (selected(group!) && !selected(finer!) ? triangles! : 0), 0)
+            );
+        }
+        const source = 107;
+        expect(worst).toBeGreaterThan(source); // so the source count would be too small a buffer
+        const bound = maxMeshLoDCutTriangles(clusters, 5);
+        expect(bound).toBeGreaterThanOrEqual(worst);
+        expect(bound).toBeLessThan(rows.reduce((sum, row) => sum + row[2]!, 0));
+        expect(maxMeshLoDCutTriangles([], 0)).toBe(0);
     });
 
     it("totals the vertices of every cluster by page", () => {
