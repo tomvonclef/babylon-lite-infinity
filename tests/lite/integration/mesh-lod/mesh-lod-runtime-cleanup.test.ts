@@ -158,6 +158,32 @@ describe("MeshLoD arena cleanup", () => {
         expect(device.buffers[0]!.destroyed).toBe(true);
     });
 
+    it("shares a fetched bootstrap with the page cache but copies pages out of a caller's file", async () => {
+        const { engine } = createMockEngine();
+        const file = source();
+        const fetch = async (_: unknown, init?: RequestInit): Promise<Response> => {
+            const [start, end] = /(\d+)-(\d+)/.exec(new Headers(init!.headers).get("Range")!)!.slice(1).map(Number) as [number, number];
+            const last = Math.min(end, file.byteLength - 1);
+            return new Response(file.slice(start, last + 1), { status: 206, headers: { "Content-Range": `bytes ${start}-${last}/${file.byteLength}` } });
+        };
+        const fetched = (await loadMeshLoD(engine, "https://cdn.test/a.mlod", { request: { fetch } }))._runtime;
+        expect(fetched.cpuPageCache.entries.get(0)!.bytes.buffer).toBe(fetched.coarseBytes.buffer);
+
+        const owned = (await loadMeshLoD(engine, file))._runtime;
+        const encoded = owned.cpuPageCache.entries.get(0)!.bytes;
+        expect(encoded.buffer.byteLength).toBe(owned.pageRecords[0]!.storedBytes);
+        // The caller can reuse their buffer and the asset still survives losing the device.
+        new Uint8Array(file).fill(0);
+        for (const runtime of [fetched, owned]) {
+            const lost = runtime.gpuDevice;
+            const replacement = createMockDevice();
+            (engine as unknown as { _device: MockDevice })._device = replacement;
+            _recoverMeshLoDAsset(engine, runtime);
+            expect(replacement.writes).toHaveLength(1);
+            (engine as unknown as { _device: unknown })._device = lost;
+        }
+    });
+
     it("destroys an incomplete recovery arena when pinned bytes are unavailable", async () => {
         const { engine } = createMockEngine();
         const asset = await loadMeshLoD(engine, source());

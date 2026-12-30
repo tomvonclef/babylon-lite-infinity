@@ -138,6 +138,19 @@ describe("decodeMeshLoDPage", () => {
         expect(calls).toHaveLength(0);
     });
 
+    it("reuses its buffer without leaking the previous page into the padding", () => {
+        const storedPage = buildStoredPage();
+        const { decoder } = mockDecoder();
+        const first = decodeMeshLoDPage(storedPage, { ...pageFor(storedPage), decodedBytes: PAGE_MAX_BYTES }, decoder).decoded;
+        first.fill(0xff);
+        const gapped = { ...pageFor(storedPage), vertexByteOffset: 4, indexByteOffset: DEC_VERTEX_BYTES + 8 };
+        const { decoded } = decodeMeshLoDPage(storedPage, gapped, decoder);
+        expect(decoded.buffer).toBe(first.buffer);
+        expect(decoded).toHaveLength(gapped.decodedBytes);
+        const padding = [decoded.subarray(0, 4), decoded.subarray(4 + DEC_VERTEX_BYTES, gapped.indexByteOffset), decoded.subarray(gapped.indexByteOffset + DEC_INDEX_BYTES)];
+        expect(padding.every((bytes) => bytes.length > 0 && bytes.every((byte) => byte === 0))).toBe(true);
+    });
+
     it("accepts the maximum decoded allocation without expanding the codec streams", () => {
         const storedPage = buildStoredPage();
         const { decoder, calls } = mockDecoder();

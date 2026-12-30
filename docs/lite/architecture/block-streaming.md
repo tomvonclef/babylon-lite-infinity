@@ -513,9 +513,26 @@ When a visible request is waiting, stop launching lower priorities in that pool.
   Check source ownership and cancellation before taking bytes. A failed
   submission consumes its allowance. The default remains update-only.
 - Keep the current pinned-page decoding option (`yieldAfterMs: 4` in the preview
-  profile) and integrity checks. A single page can exceed the slice. Defer worker
-  transfer, new GPU instrumentation and decoder changes until traces attribute
-  repeatable long frames to that work.
+  profile) and integrity checks. Metadata parsing or a single page can exceed the
+  slice. Defer new GPU instrumentation until traces attribute repeatable long
+  frames to that work.
+- Decode on the main thread. See [the measurements](#measured-alternatives) before
+  adding a worker, staging outside an update or packing GPU metadata early.
+
+### Measured alternatives
+
+These were prototyped against the Knox3D preview on an Apple M3 in Chromium 153 and
+left out. Repeat the measurement before reconsidering one.
+
+| Alternative | Result | Why it was left out |
+| --- | --- | --- |
+| Decode pages in a worker | About 0.35 ms of main-thread time per page instead of 0.76 ms. The stress route decodes about 45 pages per second, so this frees roughly 2% of the main thread. | No single page causes a missed frame. A worker adds a second codec instance, a script to host, content security rules and asynchronous cancellation. Device recovery still needs the synchronous decoder. |
+| Start staging when a source becomes ready, without waiting for the next update | Mean recovery over five jumps fell from 225 to 215 ms at normal speed and did not change at 6× CPU slowdown. | It breaks the rule that a paused host starts no staging. |
+| Pack selection metadata while a batch is hidden | No fewer long tasks and no faster jumps. | Device recovery would fail on limits that it currently reports at the next draw. |
+| Always yield with `scheduler.postTask` instead of adapting | The same recovery and stalls in three paired runs at 6× slowdown, with more frames in limited mode. | It gained nothing. |
+
+Chromium's CPU slowdown applies only to the page's main thread. It overstates the
+benefit of a worker, which a slow device would also slow down.
 
 ## 8. MeshLoD integration and rendering
 

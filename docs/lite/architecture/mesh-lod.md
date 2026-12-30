@@ -521,7 +521,18 @@ than the pinned allocation.
 
 The encoded-byte cache defaults to 64 MiB; pinned bytes remain retained
 for device recovery. Fine cached bytes may be evicted independently of
-GPU page residency. Decoded staging bytes are not held indefinitely.
+GPU page residency.
+
+Avoid holding the same bytes twice. After a range load, the pinned entries are
+views of the bootstrap that the runtime already retains. A fine range read
+owns its buffer, so the cache keeps it as is. Pages from a complete file are
+copied out instead: a small view would otherwise keep the whole file alive,
+and an `ArrayBuffer` source belongs to the caller, who may change or transfer it.
+
+All pages decode into one reused 256 KiB buffer. The decoder clears the padding
+around the two streams, and the result is valid only until the next decode.
+`commitPage` uploads it and copies the local indices for CPU expansion before
+returning. Keep that sequence synchronous.
 
 ## 12. GPU data and passes
 

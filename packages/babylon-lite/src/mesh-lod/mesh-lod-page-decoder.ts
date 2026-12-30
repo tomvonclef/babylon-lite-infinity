@@ -41,7 +41,7 @@ const NO_FILTER = "NONE";
 
 /** A decoded page: the full `decodedBytes` allocation (vertices at
  *  `vertexByteOffset`, `u16` indices at `indexByteOffset`, zero padding) ready for
- *  GPU upload, plus its element counts. */
+ *  GPU upload, plus its element counts. `decoded` is only valid until the next decode. */
 export interface DecodedMeshLoDPage {
     readonly decoded: Uint8Array;
     readonly vertexCount: number;
@@ -49,6 +49,8 @@ export interface DecodedMeshLoDPage {
 }
 
 let _decoder: MeshoptDecoderModule | null = null;
+// Callers upload each page before decoding the next, so every page can share one buffer.
+let _scratch: Uint8Array | null = null;
 
 /** @internal Pre-seed (or clear) the shared decoder singleton. Used only by unit
  *  and integration tests to drive the loader with a mock decoder in Node, where the
@@ -149,8 +151,12 @@ export function decodeMeshLoDPage(storedPage: Uint8Array, page: MeshLoDPageRecor
         throw createMeshLoDError("MLOD_PAGE_INTEGRITY", "decoded stream layout is misaligned or outside the page allocation");
     }
 
-    const decoded = new Uint8Array(page.decodedBytes);
+    const decoded = (_scratch ??= new Uint8Array(PAGE_MAX_BYTES)).subarray(0, page.decodedBytes);
     const vertexTarget = decoded.subarray(page.vertexByteOffset, page.vertexByteOffset + decVertexBytes);
+    // The streams overwrite the rest. Clear the padding left by the previous page.
+    decoded.fill(0, 0, page.vertexByteOffset);
+    decoded.fill(0, page.vertexByteOffset + decVertexBytes, page.indexByteOffset);
+    decoded.fill(0, page.indexByteOffset + decIndexBytes);
     try {
         decoder.decodeGltfBuffer(vertexTarget, vertexCount, DECODED_VERTEX_STRIDE, storedPage.subarray(encVertexOffset, encVertexOffset + encVertexBytes), VERTEX_MODE, NO_FILTER);
         if (indexCount > 0) {
