@@ -4,12 +4,13 @@ import type { Mesh } from "./mesh.js";
  * Free RAM that meshes hold without using it. Everything {@link getMeshGeometry} returns stays available.
  *
  * A loader's CPU arrays can be small views of one large buffer: the whole unpacked file, with its
- * quantized originals, joints and weights. Each view keeps all of it alive. This gives every retained
- * array a buffer of its own, and meshes that shared an array share the copy.
+ * quantized originals. Each view keeps all of it alive. This gives every retained array a buffer of its
+ * own, and meshes that shared an array share the copy.
  *
- * Call it once the meshes are loaded and before cloning them, with all meshes of the file at once. One
- * mesh left out, or anything else that still views the old buffer, keeps that buffer alive. There is
- * nothing to gain for interleaved glTF meshes: this would unpack the arrays that they create on demand.
+ * Call it for static models, once their meshes are loaded and before cloning them, with all meshes of
+ * the file at once. Anything that still views the old buffer keeps it alive, and then the copies only
+ * add to it. Skeletons, animations and morph targets do that, so leave out models that have them. Leave
+ * out interleaved glTF meshes too: this would unpack the arrays that they create on demand.
  */
 export function compactMeshGeometry(meshes: Iterable<Mesh>): void {
     const copies = new Map<ArrayBufferView, ArrayBufferView>();

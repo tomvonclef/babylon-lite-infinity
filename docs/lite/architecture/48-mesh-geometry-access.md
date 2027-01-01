@@ -39,13 +39,19 @@ export function compactMeshGeometry(meshes: Iterable<Mesh>): void;
 ```
 
 The glTF loader's CPU arrays are views of one buffer that holds the whole unpacked file, including
-quantized originals, joints and weights that are needed only for the upload. One view keeps all of it
-in RAM. `compactMeshGeometry` gives every retained array a buffer of its own, so the rest can be
-collected. `getMeshGeometry` and `getMeshTriangles` return the same data as before.
+quantized originals that are needed only for the upload. One view keeps all of it in RAM.
+`compactMeshGeometry` gives every retained array a buffer of its own, so the rest can be collected.
+`getMeshGeometry` and `getMeshTriangles` return the same data as before.
 
-Call it after loading and before cloning, with all meshes of the file at once. Meshes that shared an
-array share its copy. Leave out interleaved glTF meshes: reading their arrays unpacks them, and the
-interleaved source stays.
+It is for static models. Call it after loading and before cloning, with all meshes of the file at
+once. Meshes that shared an array object share its copy. The glTF loader makes a new view for each
+primitive, so primitives that use the same accessor get a copy each.
+
+Leave out these models, where it would use more RAM:
+
+- **Skinned, animated and morphed models:** the skeleton, the animation samplers and the morph targets
+  keep views of the unpacked file, so it stays and the copies come on top.
+- **Interleaved glTF meshes:** reading their arrays unpacks them, and the interleaved source stays.
 
 It is never called by the engine, so applications that don't import it behave as before.
 

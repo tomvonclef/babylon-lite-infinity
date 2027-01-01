@@ -540,7 +540,9 @@ An application that reloads after losing the GPU device needs none of these
 bytes. `loadMeshLoD(engine, source, { keepRecoveryBytes: false })` drops the
 bootstrap and its encoded pinned pages once they are uploaded. Parsed metadata
 and streaming are unaffected. Recovery of that asset fails with
-`MLOD_DEVICE_RECOVERY`. The default is `true`.
+`MLOD_DEVICE_RECOVERY`. The default is `true`. This frees the bootstrap of
+sources read with range requests. An `ArrayBuffer`, a `Blob` or a complete
+200 response stays in RAM either way, because fine pages are served from it.
 
 All pages decode into one reused 256 KiB buffer. The decoder clears the padding
 around the two streams, and the result is valid only until the next decode.

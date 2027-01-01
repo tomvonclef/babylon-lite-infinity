@@ -18,6 +18,14 @@ function loadedMesh(): { mesh: Mesh; file: ArrayBuffer } {
     return { file, mesh: { _cpuPositions: positions, _cpuNormals: normals, _cpuUvs: uvs, _cpuUv2s: null, _cpuIndices: indices } as unknown as Mesh };
 }
 
+/** The arrays that only some meshes have. */
+function addOptionalArrays(mesh: Mesh, file: ArrayBuffer): void {
+    mesh._cpuUv2s = new Float32Array(file, 1400, 6).fill(0.25);
+    mesh._cpuTangents = new Float32Array(file, 1500, 12).fill(0.5);
+    mesh._cpuColors = new Float32Array(file, 1600, 12).fill(0.75);
+    mesh._cpuGpuIndices = new Uint16Array(file, 1700, 3).fill(2);
+}
+
 describe("compactMeshGeometry", () => {
     it("lets go of the file's buffer and keeps the geometry", () => {
         const { mesh, file } = loadedMesh();
@@ -32,6 +40,20 @@ describe("compactMeshGeometry", () => {
         }
         expect(mesh._cpuUv2s).toBeNull();
         expect(mesh._cpuColors).toBeUndefined();
+    });
+
+    it("copies the optional arrays too", () => {
+        const { mesh, file } = loadedMesh();
+        addOptionalArrays(mesh, file);
+        const arrays = (): (Float32Array | Uint16Array | Uint32Array)[] => [mesh._cpuUv2s!, mesh._cpuTangents!, mesh._cpuColors!, mesh._cpuGpuIndices!];
+        const before = arrays();
+
+        compactMeshGeometry([mesh]);
+
+        expect(arrays()).toEqual(before);
+        for (const view of arrays()) {
+            expect(view.buffer.byteLength).toBe(view.byteLength);
+        }
     });
 
     it("keeps meshes sharing what they shared", () => {
