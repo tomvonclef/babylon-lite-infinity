@@ -39,6 +39,10 @@ For slow cameras in metre-scale worlds, call `enableMeshLoDSelectionReuse(asset)
 
 Large material shaders can stop the picture while the browser compiles them. Call `enableAsyncPbrPipelineCompilation(engine)` before adding PBR meshes, and `registerScene` waits for their pipelines without blocking the page. To show a scene sooner, register it with cheap materials, then bring in the detailed ones with `addPbrMeshToTaskWhenReady(task, mesh, { material })`. Both are opt-in. See [async pipeline compilation](docs/lite/architecture/53-async-shader-pipeline-compilation.md#pbr-materials) for limits.
 
+Two opt-ins save RAM in worlds with many meshes. `compactMeshGeometry(getContainerMeshes(model))` frees the unpacked glTF file that a mesh's CPU arrays keep alive, and [keeps the geometry itself](docs/lite/architecture/48-mesh-geometry-access.md#freeing-what-surrounds-the-geometry). It is for static models: skinned, animated and morphed ones would use more. `loadMeshLoD(engine, source, { keepRecoveryBytes: false })` drops the encoded [pinned pages](docs/lite/architecture/mesh-lod.md#115-cpu-page-cache). Use it only if your application reloads after losing the GPU device, because that asset can't be recovered.
+
+`.mlod` files can also leave out the zeros that pad each stored page to 64 KiB. See the [container contract](docs/lite/architecture/mesh-lod.md#6-container-contract).
+
 The [MeshLoD workflow](.github/workflows/mesh-lod.yml) builds the public package and runs the standalone checks on pull requests and pushes to `master`. To run the same checks locally after installing dependencies, use the commands below. The tests use local assets and a mock GPU to verify streaming, selection, direct draws and resource lifetimes. No city download or application checkout is required.
 
 ```sh

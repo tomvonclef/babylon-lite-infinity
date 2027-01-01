@@ -386,6 +386,7 @@ export type { LineSystemData, LineSystemDataOptions, LineSystemOptions, LinesOpt
 export { createDashedLines, updateDashedLines } from "./mesh/create-dashed-lines.js";
 export type { DashedLinesOptions, DashedLinesUpdateOptions } from "./mesh/create-dashed-lines.js";
 export { getMeshGeometry, getMeshTriangles } from "./mesh/get-mesh-geometry.js";
+export { compactMeshGeometry } from "./mesh/compact-mesh-geometry.js";
 export { createBoxData } from "./mesh/create-box.js";
 export type { BoxData } from "./mesh/create-box.js";
 export { createSphereData } from "./mesh/create-sphere.js";

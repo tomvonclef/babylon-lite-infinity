@@ -63,6 +63,10 @@ export interface MeshLoDLoadOptions {
     /** Optional positive time slice in milliseconds before pinned pages during bootstrap.
      *  Repeated or double-length slices prefer a fresh user-visible browser task. */
     readonly yieldAfterMs?: number;
+    /** Keep the file's metadata and encoded pinned pages in RAM so that the asset can be rebuilt after
+     *  the GPU device is lost. Default true. Pass false in an application that reloads instead:
+     *  recovery of this asset then fails with `MLOD_DEVICE_RECOVERY`. */
+    readonly keepRecoveryBytes?: boolean;
     readonly selectionMode?: MeshLoDSelectionMode;
     readonly request?: MeshLoDRequestOptions;
     readonly signal?: AbortSignal;
@@ -255,6 +259,7 @@ export function _resolveMeshLoDLoadOptions(options?: MeshLoDLoadOptions): MeshLo
         retryCount,
         retryDelaysMs,
         yieldAfterMs: resolveFinitePositive(options?.yieldAfterMs, 0, "yieldAfterMs"),
+        keepRecoveryBytes: options?.keepRecoveryBytes ?? true,
     };
 }
 

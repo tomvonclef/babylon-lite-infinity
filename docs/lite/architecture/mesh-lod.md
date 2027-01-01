@@ -138,7 +138,14 @@ No feature registration or mutable cache allocation runs at module import.
 Version 1 `.mlod` is little-endian: a 256-byte header, 64-byte directory
 entries, required provenance/groups/clusters/hierarchy/page-reference/
 page-table/page-data sections, and 64 KiB-aligned stored pages of at most
-256 KiB. The header records the source mesh/primitive, bounds, counts,
+256 KiB. A file that requires reader 1.1 (`minReaderMinor` 1) may store its
+pages in 64-byte steps instead, without the zeros that fill them to 64 KiB.
+That makes the download smaller. Older readers reject it with
+`MLOD_UNSUPPORTED_VERSION`, files that require reader 1.0 load as before, and
+decoded pages take the same GPU slots. MegameshCLI writes padded pages, so an
+application repacks them after the conversion.
+
+The header records the source mesh/primitive, bounds, counts,
 source digest, and build fingerprint. Header, directory, metadata, and
 individual stored pages carry CRC32C checks; required unknown sections or
 incompatible versions fail explicitly. The reader's authoritative layout
@@ -528,6 +535,14 @@ views of the bootstrap that the runtime already retains. A fine range read
 owns its buffer, so the cache keeps it as is. Pages from a complete file are
 copied out instead: a small view would otherwise keep the whole file alive,
 and an `ArrayBuffer` source belongs to the caller, who may change or transfer it.
+
+An application that reloads after losing the GPU device needs none of these
+bytes. `loadMeshLoD(engine, source, { keepRecoveryBytes: false })` drops the
+bootstrap and its encoded pinned pages once they are uploaded. Parsed metadata
+and streaming are unaffected. Recovery of that asset fails with
+`MLOD_DEVICE_RECOVERY`. The default is `true`. This frees the bootstrap of
+sources read with range requests. An `ArrayBuffer`, a `Blob` or a complete
+200 response stays in RAM either way, because fine pages are served from it.
 
 All pages decode into one reused 256 KiB buffer. The decoder clears the padding
 around the two streams, and the result is valid only until the next decode.
