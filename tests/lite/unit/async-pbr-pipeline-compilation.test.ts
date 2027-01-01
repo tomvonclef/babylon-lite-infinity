@@ -5,6 +5,7 @@ import { disposeGpuResourceRetirements } from "../../../packages/babylon-lite/sr
 import { createRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target.js";
 import { addTask } from "../../../packages/babylon-lite/src/frame-graph/frame-graph-actions.js";
 import { addMeshToTask, createRenderTask, type RenderTask } from "../../../packages/babylon-lite/src/frame-graph/render-task.js";
+import { enableRenderTaskMeshRefresh } from "../../../packages/babylon-lite/src/frame-graph/render-task-mesh-refresh.js";
 import { createHemisphericLight } from "../../../packages/babylon-lite/src/light/hemispheric.js";
 import { addPbrMeshToTaskWhenReady, enableAsyncPbrPipelineCompilation } from "../../../packages/babylon-lite/src/material/pbr/enable-async-pbr-pipeline-compilation.js";
 import { createPbrMaterial, type PbrMaterialProps } from "../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
@@ -12,6 +13,7 @@ import { clearPbrPipelineCache } from "../../../packages/babylon-lite/src/materi
 import { enableAsyncShaderPipelineCompilation } from "../../../packages/babylon-lite/src/material/shader/enable-async-shader-pipeline-compilation.js";
 import { createShaderMaterial } from "../../../packages/babylon-lite/src/material/shader/shader-material.js";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh.js";
+import { setAlphaToCoverage } from "../../../packages/babylon-lite/src/render/alpha-to-coverage.js";
 import { clearSceneBGLCache } from "../../../packages/babylon-lite/src/render/scene-helpers.js";
 import { registerScene } from "../../../packages/babylon-lite/src/scene/scene-core.js";
 import { addToScene, createSceneContext, type SceneContext } from "../../../packages/babylon-lite/src/scene/scene.js";
@@ -232,6 +234,52 @@ describe("async PBR pipeline compilation", () => {
         expect(reported).toHaveBeenCalledOnce();
         expect(drawn(paint)).toEqual([mesh]);
         expect(createRenderPipeline).toHaveBeenCalledOnce();
+    });
+
+    it("compiles one pipeline for materials that differ only in coverage on a single-sample target", async () => {
+        const { engine, createRenderPipelineAsync } = makeEngine();
+        const { scene, task } = makeScene(engine);
+        task("city");
+        const paint = task("paint", false);
+        addToScene(scene, makeMesh(createPbrMaterial()));
+        await registerScene(scene);
+
+        const covered = textured();
+        setAlphaToCoverage(covered, true);
+        await Promise.all([covered, textured()].map((material) => addPbrMeshToTaskWhenReady(paint, makeMesh(createPbrMaterial()), { material })));
+
+        expect(createRenderPipelineAsync).toHaveBeenCalledOnce();
+    });
+
+    it("lets a refreshing task follow a mesh that came without an override", async () => {
+        const { engine } = makeEngine();
+        const { scene, task } = makeScene(engine);
+        task("city");
+        const paint = task("paint", false);
+        enableRenderTaskMeshRefresh(paint);
+        addToScene(scene, makeMesh(createPbrMaterial()));
+        await registerScene(scene);
+
+        const mesh = makeMesh(createPbrMaterial());
+        await addPbrMeshToTaskWhenReady(paint, mesh);
+        const before = paint._renderables[0];
+        mesh.material = textured();
+        paint.record();
+
+        expect(drawn(paint)).toEqual([mesh]);
+        expect(paint._renderables[0]).not.toBe(before);
+    });
+
+    it("refuses a task that has not recorded, without touching the textures", async () => {
+        const { engine } = makeEngine();
+        const { scene, task } = makeScene(engine);
+        task("city");
+        addToScene(scene, makeMesh(createPbrMaterial()));
+        await registerScene(scene);
+
+        const texture = makeTexture();
+        await expect(addPbrMeshToTaskWhenReady(task("paint", false), makeMesh(createPbrMaterial()), { material: textured(texture) })).rejects.toThrow("has recorded");
+        expect(texture.texture.destroy).not.toHaveBeenCalled();
     });
 
     it("refuses a scene that has built no PBR mesh yet", async () => {

@@ -60,9 +60,10 @@ export function _prepareAsyncPbrPipelinesForScene(scene: SceneContext): Promise<
 
 /**
  * Add a mesh to a live task, like `addMeshToTask`, once the pipeline that its PBR material needs there is compiled.
- * Frames go on meanwhile without the mesh. Resolves when it has been added. The task's scene must be registered with
- * PBR meshes in it. Keep the mesh, its material and the task until then. If the compilation fails, that is reported
- * and the mesh is added with the synchronous path.
+ * Frames go on meanwhile without the mesh. Resolves when it has been added. The task must have recorded, and its scene
+ * must be registered with PBR meshes in it. Keep the mesh, its material and the task until then: removing the mesh from
+ * the task meanwhile does not stop it from being added. If the compilation fails, that is reported and the mesh is
+ * added with the synchronous path.
  */
 export async function addPbrMeshToTaskWhenReady(task: RenderTask, mesh: Mesh, opts?: { material?: PbrMaterialProps }): Promise<void> {
     const recipes = installRecipes();
@@ -70,6 +71,9 @@ export async function addPbrMeshToTaskWhenReady(task: RenderTask, mesh: Mesh, op
     const rebuild = resolveMeshRebuild(task.scene, material._buildGroup);
     if (!rebuild) {
         throw new Error("Material group has not completed its initial build in this scene.");
+    }
+    if (!task._sceneBG) {
+        throw new Error("addPbrMeshToTaskWhenReady needs a render task that has recorded. Use addMeshToTask before that.");
     }
     // This renderable only says which pipeline is needed. It goes once the mesh is in the task, because it may be all
     // that holds the material's textures until then.
@@ -82,7 +86,7 @@ export async function addPbrMeshToTaskWhenReady(task: RenderTask, mesh: Mesh, op
         await preparePipeline(task.engine, task._targetSignature, recipe).catch((error: unknown) => {
             console.error("Async PBR pipeline preparation failed; the synchronous first-bind fallback remains available.", error);
         });
-        addMeshToTask(task, mesh, { material });
+        addMeshToTask(task, mesh, opts); // without an override, the task may follow the mesh's own material
     } finally {
         runGpuResourceCallbacks(resources._lifetimeDisposers);
     }
@@ -95,7 +99,7 @@ function preparePipeline(engine: EngineContext, signature: RenderTargetSignature
     if (!pending) {
         _pending.set(bindings, (pending = new Map()));
     }
-    const request = `${targetSignatureKey(signature)}|${!!_getAlphaToCoverageResolver()?.(material)}`;
+    const request = `${targetSignatureKey(signature)}|${signature._sampleCount > 1 && !!_getAlphaToCoverageResolver()?.(material)}`;
     const running = pending.get(request);
     if (running) {
         return running;

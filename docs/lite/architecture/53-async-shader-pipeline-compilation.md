@@ -119,7 +119,9 @@ function addPbrMeshToTaskWhenReady(task: RenderTask, mesh: Mesh, opts?: { materi
 
 `enableAsyncPbrPipelineCompilation` is idempotent. Call it before adding PBR meshes to a scene. `registerScene` then also awaits every PBR pipeline that its render tasks will bind. Failures are reported and leave the synchronous path, as for ShaderMaterial. Meshes that join a registered scene later still bind synchronously, so they only avoid a compilation if a mesh of their variant was there at registration.
 
-`addPbrMeshToTaskWhenReady` is `addMeshToTask` for a live task whose pipeline may not exist yet. It compiles the pipeline while frames go on without the mesh, then adds the mesh and resolves. It works without the enabler. The task's scene must already have built its PBR group, or it rejects. A failed compilation is reported, and the mesh is added with the synchronous path. The caller keeps the mesh, material and task alive until the promise settles. It is one call, not a preparation and a later add, because a renderable owns a reference to each of its textures. Preparing with a temporary renderable and disposing of it before the add would destroy textures that nothing else holds.
+`addPbrMeshToTaskWhenReady` is `addMeshToTask` for a live task whose pipeline may not exist yet. It compiles the pipeline while frames go on without the mesh, then adds the mesh and resolves. It works without the enabler. The task must have recorded, and its scene must already have built its PBR group, or it rejects. A failed compilation is reported, and the mesh is added with the synchronous path. The caller keeps the mesh, material and task alive until the promise settles. Removing the mesh from the task before that is not noticed, and it is added anyway. Without `opts.material` the mesh is added without an override, so `enableRenderTaskMeshRefresh` follows it as usual. It is one call, not a preparation and a later add, because a renderable owns a reference to each of its textures. Preparing with a temporary renderable and disposing of it before the add would destroy textures that nothing else holds.
+
+Device recovery does not know about the textures held during the wait. If it replaces one in place before the promise settles, the release that follows counts against the new texture and may destroy it. After a recovery, add such meshes again with fresh textures.
 
 A typical use shows a large surface with a cheap material first:
 
@@ -174,7 +176,7 @@ For PBR materials, `async-pbr-pipeline-compilation.test.ts` must prove:
 2. registration compiles each variant once, from the descriptor that the synchronous path submits, and no bind compiles again;
 3. both families can be enabled for one scene;
 4. textures survive whose only owner is a mesh that waits in a task, through registration and through `addPbrMeshToTaskWhenReady`;
-5. a mesh joins a live task only when its pipeline is ready, and meshes of one variant share the compilation;
+5. a mesh joins a live task only when its pipeline is ready, meshes of one variant share the compilation, and a task that has not recorded is refused;
 6. a synchronous bind during a compilation keeps its pipeline;
 7. a failed compilation is reported and falls back to the synchronous path.
 
