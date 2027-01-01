@@ -28,7 +28,8 @@ import type { MetallicReflectanceOptions } from "../../../../packages/babylon-li
 import { createSolidTexture2D } from "../../../../packages/babylon-lite/src/texture/solid-texture.js";
 import { cloneTexture2D } from "../../../../packages/babylon-lite/src/texture/texture-2d.js";
 import { rebuildRegisteredScenes } from "../../../../packages/babylon-lite/src/engine/recovery-rebuild.js";
-import { createFillDecoder, createMockDevice, createMockEngine } from "./fixtures/gpu-mock.js";
+import { createFillDecoder, createMockDevice, createMockEngine, createMockRenderPass } from "./fixtures/gpu-mock.js";
+import type { RenderTargetSignature } from "../../../../packages/babylon-lite/src/engine/render-target.js";
 import { buildMinimalContainer } from "./fixtures/mlod-fixture.js";
 import { _setMeshLoDPageDecoder } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-page-decoder.js";
 import { createXrCamera, updateXrCameraForView } from "../../../../packages/babylon-lite/src/xr/xr-camera.js";
@@ -374,6 +375,49 @@ describe("MeshLoD runtime registration", () => {
         expect(scene._renderables).toHaveLength(1);
         expect(() => scene._update()).not.toThrow();
         disposeScene(scene);
+        disposeMeshLoDAsset(asset);
+        await waitForGpuResourceRetirements(engine);
+    });
+
+    it("defers GPU buffer destruction behind a fence on unfenced scene disposal", async () => {
+        const { scene, engine, device, load } = setup();
+        const asset = await load();
+        const instance = createMeshLoDInstance(asset, createPbrMaterial());
+        const start = device.buffers.length;
+        addMeshLoDToScene(scene, instance);
+        await registerScene(scene);
+
+        const sig: RenderTargetSignature = { _colorFormat: "rgba8unorm", _depthStencilFormat: "depth24plus-stencil8", _sampleCount: 1 };
+        const camera = {
+            fov: 0.8,
+            nearPlane: 0.1,
+            farPlane: 100,
+            worldMatrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -10, 1]),
+            worldMatrixVersion: 1,
+            _viewCache: new Float32Array(16),
+            _projCache: new Float32Array(16),
+            _vpCache: new Float32Array(16),
+            _viewVer: -1,
+            _projVer: -1,
+            _projAspect: -1,
+            _vpVer: -1,
+            _vpAspect: -1,
+            _useFloatingOrigin: false,
+        } as unknown as Camera;
+        const binding = scene._renderables[0]!.bind(engine, sig);
+        binding.update!({ targetWidth: 800, targetHeight: 600, _camera: camera });
+        const assetBuffers = new Set<unknown>([asset._runtime.gpuSelection?.metaBuffer, asset._runtime.gpuSelection?.pageStateBuffer]);
+        const batchBuffers = device.buffers.slice(start).filter((buffer) => !assetBuffers.has(buffer));
+        expect(batchBuffers.length).toBeGreaterThan(0);
+
+        disposeScene(scene);
+        // Immediately non-drawable, but GPU buffers wait for the retirement fence.
+        const pass = createMockRenderPass();
+        expect(binding.draw(pass as unknown as GPURenderPassEncoder, engine)).toBe(0);
+        expect(batchBuffers.every((buffer) => !buffer.destroyed)).toBe(true);
+
+        await waitForGpuResourceRetirements(engine);
+        expect(batchBuffers.every((buffer) => buffer.destroyed)).toBe(true);
         disposeMeshLoDAsset(asset);
         await waitForGpuResourceRetirements(engine);
     });

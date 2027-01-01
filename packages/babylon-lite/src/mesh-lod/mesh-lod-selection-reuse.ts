@@ -97,7 +97,10 @@ export function enableMeshLoDSelectionReuse(asset: MeshLoDAsset): void {
             // No readback will report these pages again. Renew them to the last submitted
             // frame, which drew this selection, so an abort has nothing to undo.
             for (const id of previous.drawn?.pages ?? []) {
-                runtime.gpu.pages[id]!.lastUsedFrame = previous.lastFrame;
+                const page = runtime.gpu.pages[id];
+                if (page?.state === "gpu-resident") {
+                    page.lastUsedFrame = Math.max(page.lastUsedFrame, previous.lastFrame);
+                }
             }
             previous.lastFrame = sourceFrame;
             previous.keep = true;

@@ -413,14 +413,6 @@ export function getMeshLoDCpuPage(cache: MeshLoDCpuPageCache, pageId: number, fr
     return entry.bytes;
 }
 
-/** Refresh a retained page's last-used frame without reading its bytes. */
-export function touchMeshLoDCpuPage(cache: MeshLoDCpuPageCache, pageId: number, frame: number): void {
-    const entry = cache.entries.get(pageId);
-    if (entry) {
-        entry.lastUsed = frame;
-    }
-}
-
 /** Apply a new CPU-cache byte budget and evict unpinned entries to fit. */
 export function setMeshLoDCpuCacheBudget(cache: MeshLoDCpuPageCache, budgetBytes: number): void {
     cache.budgetBytes = budgetBytes;

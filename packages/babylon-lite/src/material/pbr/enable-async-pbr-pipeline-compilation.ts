@@ -87,6 +87,9 @@ export async function addPbrMeshToTaskWhenReady(task: RenderTask, mesh: Mesh, op
         await preparePipeline(task.engine, task._targetSignature, recipe).catch((error: unknown) => {
             console.error("Async PBR pipeline preparation failed; the synchronous first-bind fallback remains available.", error);
         });
+        if (task._disposed || task.scene._z || mesh._disposed) {
+            return;
+        }
         addMeshToTask(task, mesh, opts); // without an override, the task may follow the mesh's own material
     } finally {
         runGpuResourceCallbacks(resources._lifetimeDisposers);

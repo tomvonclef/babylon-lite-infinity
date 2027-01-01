@@ -1,7 +1,7 @@
 /** PBR MeshLoD shader composition — the storage-fetch vertex + PBR/unlit fragment
  *  WGSL for coarse indirect rendering.
  *
- *  The vertex stage reads a 16-byte draw-vertex record, fetches the 24-byte packed
+ *  The vertex stage reads an 8-byte draw-vertex record (or 16 bytes in debug views), fetches the 24-byte packed
  *  vertex (position `f32x3`, octahedral `snorm16x2` normal, `f16x2` UV, reserved)
  *  from the raw geometry arena, and transforms it by the instance's world/normal
  *  matrices — no vertex/index buffers are bound. The fragment stage reuses the
