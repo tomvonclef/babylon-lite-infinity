@@ -529,6 +529,12 @@ owns its buffer, so the cache keeps it as is. Pages from a complete file are
 copied out instead: a small view would otherwise keep the whole file alive,
 and an `ArrayBuffer` source belongs to the caller, who may change or transfer it.
 
+An application that reloads after losing the GPU device needs none of these
+bytes. `loadMeshLoD(engine, source, { keepRecoveryBytes: false })` drops the
+bootstrap and its encoded pinned pages once they are uploaded. Parsed metadata
+and streaming are unaffected. Recovery of that asset fails with
+`MLOD_DEVICE_RECOVERY`. The default is `true`.
+
 All pages decode into one reused 256 KiB buffer. The decoder clears the padding
 around the two streams, and the result is valid only until the next decode.
 `commitPage` uploads it and copies the local indices for CPU expansion before

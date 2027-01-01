@@ -410,6 +410,7 @@ getMeshGeometry(mesh: Mesh): {
     tangents?: Float32Array;
     colors?: Float32Array;
 } | null
+compactMeshGeometry(meshes: Iterable<Mesh>): void
 
 // Materials
 createStandardMaterial(): StandardMaterialProps

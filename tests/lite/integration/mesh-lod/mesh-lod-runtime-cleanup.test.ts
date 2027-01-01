@@ -208,6 +208,20 @@ describe("MeshLoD arena cleanup", () => {
         }
     });
 
+    it("holds no recovery bytes for an application that asked for none", async () => {
+        const { engine, device } = createMockEngine();
+        const runtime = (await loadMeshLoD(engine, source(), { keepRecoveryBytes: false }))._runtime;
+        expect(runtime.coarseBytes.byteLength).toBe(0);
+        expect(runtime.cpuPageCache.entries.size).toBe(0);
+        expect(runtime.diagnostics.cpuPageCacheUsedBytes).toBe(0);
+        // Everything that draws is there all the same.
+        expect(device.writes).toHaveLength(1);
+        expect(runtime.diagnostics.residentPageCount).toBe(1);
+
+        (engine as unknown as { _device: MockDevice })._device = createMockDevice();
+        expect(() => _recoverMeshLoDAsset(engine, runtime)).toThrowError(expect.objectContaining({ code: "MLOD_DEVICE_RECOVERY" }));
+    });
+
     it("destroys an incomplete recovery arena when pinned bytes are unavailable", async () => {
         const { engine } = createMockEngine();
         const asset = await loadMeshLoD(engine, source());

@@ -32,6 +32,23 @@ index range, with indices relative to that window. Inactive initialized source d
 GPU capacity are not exposed. Complete geometry updates clear the selection. See
 [exact active draw ranges](46-mesh-geometry-update.md#exact-active-draw-ranges-opt-in).
 
+### Freeing what surrounds the geometry
+
+```ts
+export function compactMeshGeometry(meshes: Iterable<Mesh>): void;
+```
+
+The glTF loader's CPU arrays are views of one buffer that holds the whole unpacked file, including
+quantized originals, joints and weights that are needed only for the upload. One view keeps all of it
+in RAM. `compactMeshGeometry` gives every retained array a buffer of its own, so the rest can be
+collected. `getMeshGeometry` and `getMeshTriangles` return the same data as before.
+
+Call it after loading and before cloning, with all meshes of the file at once. Meshes that shared an
+array share its copy. Leave out interleaved glTF meshes: reading their arrays unpacks them, and the
+interleaved source stays.
+
+It is never called by the engine, so applications that don't import it behave as before.
+
 ## Internal Architecture
 
 The helper reads the mesh's internal CPU arrays once and copies each available array with typed-array
@@ -83,3 +100,5 @@ Babylon.js mesh vertex-data accessors, while presenting them as one tree-shakabl
 - `packages/babylon-lite/src/mesh/get-mesh-geometry.ts`: implementation.
 - `packages/babylon-lite/src/index.ts`: public export.
 - `tests/lite/unit/get-mesh-geometry.test.ts`: unit coverage.
+- `packages/babylon-lite/src/mesh/compact-mesh-geometry.ts`: frees what surrounds the geometry.
+- `tests/lite/unit/compact-mesh-geometry.test.ts`: its unit coverage.

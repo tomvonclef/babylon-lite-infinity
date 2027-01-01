@@ -57,6 +57,7 @@ export interface MeshLoDEffectiveSettings {
     retryCount: number;
     retryDelaysMs: readonly number[];
     yieldAfterMs: number;
+    keepRecoveryBytes: boolean;
 }
 
 // ─── Parsed immutable `.mlod` records (see architecture section 8) ────
@@ -233,7 +234,8 @@ export interface MeshLoDAssetRuntime {
     readonly engine: EngineContext;
     readonly source: MeshLoDRangeSource;
     /** Bytes covering `[0, bootstrapBytes)`: header, directory, metadata, and the
-     *  pinned coarse pages. The complete file for in-memory/200 sources. */
+     *  pinned coarse pages. The complete file for in-memory/200 sources.
+     *  Empty after disposal, or from the start with `keepRecoveryBytes: false`. */
     coarseBytes: Uint8Array;
     readonly header: MeshLoDHeader;
     readonly sections: readonly MeshLoDSectionEntry[];
@@ -499,7 +501,7 @@ export async function _loadMeshLoD(
         const cpuPageCache = createMeshLoDCpuPageCache(settings.cpuPageCacheBytes);
         for (let id = 0; id < parsed.pageRecords.length; id++) {
             const record = parsed.pageRecords[id]!;
-            if (record.pinned) {
+            if (record.pinned && settings.keepRecoveryBytes) {
                 const stored = coarseBytes.subarray(record.offset, record.offset + record.storedBytes);
                 putMeshLoDCpuPage(cpuPageCache, id, src.completeBytes ? stored.slice() : stored, true, 0);
             }
@@ -514,7 +516,7 @@ export async function _loadMeshLoD(
         const runtime: MeshLoDAssetRuntime = {
             engine,
             source: src,
-            coarseBytes,
+            coarseBytes: settings.keepRecoveryBytes ? coarseBytes : new Uint8Array(0),
             header: parsed.header,
             sections: parsed.sections,
             groups: parsed.groups,
