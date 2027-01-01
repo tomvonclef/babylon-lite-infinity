@@ -701,6 +701,8 @@ The exact layout is computed by `computeUboLayout()` from the merged UBO field l
 
 `getOrCreatePbrPipeline` keeps a per-`PbrShaderBindings` `Map<targetSignatureKey(sig), GPURenderPipeline>`. Bind-group layouts are stable across signatures (only the pipeline depends on `sig`), so meshBGs validate against any pipeline produced for the same `(features, features2)` bindings instance.
 
+It compiles synchronously, at the first bind. Applications can opt in to compiling the same pipelines beforehand without blocking: see [Async Pipeline Compilation](53-async-shader-pipeline-compilation.md#pbr-materials).
+
 ### Shader Template (`pbr-template.ts`)
 
 `createPbrTemplate(config)` builds a `ShaderTemplate` with:

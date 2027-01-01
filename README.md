@@ -37,6 +37,8 @@ Infinity also skips GPU selection for fully hidden batches, groups readbacks, re
 
 For slow cameras in metre-scale worlds, call `enableMeshLoDSelectionReuse(asset)` after loading and before the first draw. The selector includes extra geometry around the view so that small movements can reuse it. This trades some extra triangles and a small delay in detail changes for fewer GPU dispatches. The default remains per-frame selection. See [selection reuse](docs/lite/architecture/mesh-lod.md#selection-reuse) for limits.
 
+Large material shaders can stop the picture while the browser compiles them. Call `enableAsyncPbrPipelineCompilation(engine)` before adding PBR meshes, and `registerScene` waits for their pipelines without blocking the page. To show a scene sooner, register it with cheap materials, then bring in the detailed ones with `addPbrMeshToTaskWhenReady(task, mesh, { material })`. Both are opt-in. See [async pipeline compilation](docs/lite/architecture/53-async-shader-pipeline-compilation.md#pbr-materials) for limits.
+
 The [MeshLoD workflow](.github/workflows/mesh-lod.yml) builds the public package and runs the standalone checks on pull requests and pushes to `master`. To run the same checks locally after installing dependencies, use the commands below. The tests use local assets and a mock GPU to verify streaming, selection, direct draws and resource lifetimes. No city download or application checkout is required.
 
 ```sh

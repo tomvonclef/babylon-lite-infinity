@@ -103,6 +103,17 @@ console.log(buildPbrRenderables);`;
         expect(code).not.toContain("fog-selected-lights");
     });
 
+    it.each([false, true])("installs the PBR pipeline hooks only for async preparation (%s)", async (enabled) => {
+        const enabler = enabled ? ", enableAsyncPbrPipelineCompilation" : "";
+        const source = `import { createPbrMaterial${enabler} } from ${JSON.stringify(LIB_ENTRY)}; console.log(createPbrMaterial${enabler});`;
+        const code = await initialViteCode(source, true);
+        expect(code).toContain("createRenderPipeline(");
+        // Without an installer both hooks are constant null, and a minifier folds their uses away.
+        expect(code.includes("function _installPbrPipelineRecipe")).toBe(enabled);
+        expect(code.includes("function _withPbrPipelineCapture")).toBe(enabled);
+        expect(code.includes("createRenderPipelineAsync")).toBe(enabled);
+    });
+
     it.each([false, true])("retains the custom post-process adapter only when requested (%s)", async (custom) => {
         const result = await runRollup({
             entrySource: `export { ${custom ? "createCustomPostProcessTask" : "createBlackAndWhitePostProcessTask"} } from ${JSON.stringify(LIB_ENTRY)};`,

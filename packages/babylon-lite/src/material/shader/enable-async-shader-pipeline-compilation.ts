@@ -3,12 +3,10 @@ import type { EngineContext } from "../../engine/engine.js";
 import type { RenderTarget, RenderTargetSignature } from "../../engine/render-target.js";
 import { targetSignatureKey } from "../../engine/render-target-signature.js";
 import type { RenderTask } from "../../frame-graph/render-task.js";
-import type { RenderTaskBase } from "../../frame-graph/render-task-base.js";
-import { prepareTaskRenderables } from "../../frame-graph/render-task-transaction.js";
+import { _isRenderTask, _prepareScenePipelines } from "../../frame-graph/prepare-scene-pipelines.js";
 import type { Renderable } from "../../render/renderable.js";
 import type { Mesh } from "../../mesh/mesh.js";
 import { applyMeshVertexBufferLayout } from "../../mesh/mesh-vertex-buffer-layout.js";
-import { _getShadowTaskCasterMeshes } from "../../frame-graph/shadow-inputs.js";
 import type { SceneContext } from "../../scene/scene-core.js";
 import { _installAsyncShaderPipelinePreparation } from "../../scene/scene-core.js";
 import { retargetShaderPipelineCache } from "./shader-pipeline-cache.js";
@@ -27,25 +25,6 @@ interface PrepareRecipe {
 }
 
 let _recipesByEngine: WeakMap<EngineContext, WeakMap<object, PrepareRecipe>> | null = null;
-
-function isRenderTask(value: unknown): value is RenderTaskBase {
-    if (!value || typeof value !== "object") {
-        return false;
-    }
-    return "_renderables" in value && "_targetSignature" in value;
-}
-
-function isExplicitTask(task: RenderTaskBase): task is RenderTask {
-    return "_pendingMeshes" in task;
-}
-
-function nestedTasks(value: unknown): readonly unknown[] {
-    if (!value || typeof value !== "object") {
-        return [];
-    }
-    const state = value as { _task?: unknown; _tasks?: readonly unknown[]; _staticTasks?: readonly unknown[] };
-    return [state._task, ...(state._tasks ?? []), ...(state._staticTasks ?? [])];
-}
 
 /**
  * Opt in to preparing ShaderMaterial render pipelines during scene registration.
@@ -82,77 +61,28 @@ export function _prepareAsyncShaderPipelinesForScene(scene: SceneContext): Promi
     return recipes ? prepareScene(scene.surface.engine, scene, recipes) : Promise.resolve();
 }
 
-async function prepareScene(engine: EngineContext, scene: SceneContext, recipes: WeakMap<object, PrepareRecipe>): Promise<void> {
-    const tasks: unknown[] = [...scene._frameGraph._tasks];
-    if (scene._frameGraph._tasks.some((task) => task.name === "shadow")) {
-        for (const light of scene.lights) {
-            const generator = light.shadowGenerator;
-            const casterMeshes = generator ? _getShadowTaskCasterMeshes(generator) : undefined;
-            if (generator?._ensureShadowTaskState && casterMeshes && !generator._preloadPending) {
-                tasks.push(generator._ensureShadowTaskState(engine, scene, casterMeshes));
-            }
+function prepareScene(engine: EngineContext, scene: SceneContext, recipes: WeakMap<object, PrepareRecipe>): Promise<void> {
+    return _prepareScenePipelines(engine, scene, "ShaderMaterial", (task, renderable, sceneOwned) => {
+        const recipe = recipes.get(renderable) ?? (renderable.mesh && sceneOwned ? recipes.get(renderable.mesh) : undefined);
+        if (!recipe) {
+            return undefined;
         }
-    }
-
-    const seen = new Set<unknown>();
-    const preparations: Promise<void>[] = [];
-    const preparationsToDispose: (() => void)[] = [];
-    try {
-        while (tasks.length) {
-            const candidate = tasks.pop();
-            if (!candidate || seen.has(candidate)) {
-                continue;
-            }
-            seen.add(candidate);
-            tasks.push(...nestedTasks(candidate));
-            if (!isRenderTask(candidate)) {
-                continue;
-            }
-            const prepared = isExplicitTask(candidate) ? prepareTaskRenderables(candidate) : undefined;
-            if (prepared) {
-                preparationsToDispose.push(prepared.dispose);
-            }
-            const selected = prepared?.renderables ?? candidate._renderables;
-            const renderables = selected.length || candidate._config.autoMirror === false ? selected : candidate.scene._renderables;
-            const sceneRenderables = renderables === candidate.scene._renderables ? null : new Set(candidate.scene._renderables);
-            for (const renderable of renderables) {
-                const recipe = recipes.get(renderable) ?? (renderable.mesh && (!sceneRenderables || sceneRenderables.has(renderable)) ? recipes.get(renderable.mesh) : undefined);
-                if (recipe) {
-                    const bindings = currentBindings(engine, recipe.material);
-                    const resolvedLayout = resolveLayout(recipe.material, bindings, recipe.layout, recipe.vertexLayout);
-                    preparations.push(
-                        prepareShaderPipeline(
-                            engine,
-                            candidate._targetSignature,
-                            recipe.material,
-                            bindings,
-                            // Right-handed glTF geometry binds its own "|ccw" pipeline (`createShaderBinding`, shader-thin-instance.ts).
-                            _rightHanded &&
-                                ((renderable as Renderable & { _ccw?: 1 })._ccw ||
-                                    ((renderable.mesh as (Mesh & { _primitiveFeatures?: number }) | undefined)?._primitiveFeatures ?? 0) & (1 << 11))
-                                ? `${resolvedLayout.variantKey}|ccw`
-                                : resolvedLayout.variantKey,
-                            resolvedLayout.vertexBuffers,
-                            resolvedLayout.instanceAttrs
-                        )
-                    );
-                }
-            }
-        }
-    } finally {
-        const failures = new Set<unknown>();
-        for (const result of await Promise.allSettled(preparations)) {
-            if (result.status === "rejected") {
-                failures.add(result.reason);
-            }
-        }
-        for (const failure of failures) {
-            console.error("Async ShaderMaterial pipeline preparation failed; the synchronous first-bind fallback remains available.", failure);
-        }
-        for (const dispose of preparationsToDispose) {
-            dispose();
-        }
-    }
+        const bindings = currentBindings(engine, recipe.material);
+        const resolvedLayout = resolveLayout(recipe.material, bindings, recipe.layout, recipe.vertexLayout);
+        return prepareShaderPipeline(
+            engine,
+            task._targetSignature,
+            recipe.material,
+            bindings,
+            // Right-handed glTF geometry binds its own "|ccw" pipeline (`createShaderBinding`, shader-thin-instance.ts).
+            _rightHanded &&
+                ((renderable as Renderable & { _ccw?: 1 })._ccw || ((renderable.mesh as (Mesh & { _primitiveFeatures?: number }) | undefined)?._primitiveFeatures ?? 0) & (1 << 11))
+                ? `${resolvedLayout.variantKey}|ccw`
+                : resolvedLayout.variantKey,
+            resolvedLayout.vertexBuffers,
+            resolvedLayout.instanceAttrs
+        );
+    });
 }
 
 /** Prepare one ShaderMaterial pipeline for a known Lite target before its first draw.
@@ -164,7 +94,7 @@ export async function prepareShaderMaterialPipeline(
     target: RenderTarget | RenderTask,
     mesh?: Mesh
 ): Promise<void> {
-    const signature = isRenderTask(target) ? target._targetSignature : renderTargetSignature(target);
+    const signature = _isRenderTask(target) ? target._targetSignature : renderTargetSignature(target);
     const bindings = currentBindings(engine, material);
     const vertexLayout =
         _resolveShaderMeshVertexLayout(material, bindings, mesh) ??

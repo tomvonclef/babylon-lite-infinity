@@ -24,6 +24,7 @@ import { REVERSE_DEPTH_COMPARE } from "../../engine/render-target.js";
 import { targetSignatureKey } from "../../engine/render-target-signature.js";
 import { getSceneBindGroupLayout } from "../../render/scene-helpers.js";
 import { _getAlphaToCoverageResolver } from "../../render/alpha-to-coverage-hook.js";
+import { pbrPipelineCapture } from "./pbr-pipeline-hooks.js";
 import { _rightHanded } from "#coordinate-system";
 
 // ─── Shader Bindings (sig-independent) ──────────────────────────────
@@ -197,7 +198,7 @@ export function getOrCreatePbrPipeline(engine: EngineContext, sig: RenderTargetS
         };
     }
 
-    const pipeline = device.createRenderPipeline({
+    const descriptor: GPURenderPipelineDescriptor = {
         layout: device.createPipelineLayout({ bindGroupLayouts: bgls }),
         vertex: { module: vertModule, entryPoint: "main", buffers: composed._vertexBufferLayouts },
         ...(fragModule ? { fragment: { module: fragModule, entryPoint: "main", targets: fragTarget ? [fragTarget] : [] } } : {}),
@@ -224,7 +225,8 @@ export function getOrCreatePbrPipeline(engine: EngineContext, sig: RenderTargetS
             ...composed._prim,
             ...(_rightHanded && { frontFace: composed._prim?.frontFace === "cw" ? "ccw" : "cw" }),
         },
-    });
+    };
+    const pipeline = pbrPipelineCapture ? pbrPipelineCapture(descriptor) : device.createRenderPipeline(descriptor);
     bindings._pipelines.set(key, pipeline);
     return pipeline;
 }

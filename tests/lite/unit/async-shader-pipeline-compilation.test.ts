@@ -187,10 +187,11 @@ describe("async ShaderMaterial pipeline compilation", () => {
         expect(task._config.autoMirror).toBe(false);
         expect(scene._meshDisposables.get(mesh)).toBe(main);
         expect(main[0]).not.toHaveBeenCalled();
-        expect(release).toHaveBeenCalledOnce();
+        expect(release).not.toHaveBeenCalled(); // not before the task has recorded
         expect(bind).not.toHaveBeenCalled();
         task.dispose();
         disposeGpuResourceRetirements(engine);
+        expect(release).toHaveBeenCalledOnce();
     });
 
     it("is inert until enabled and enabling is idempotent", async () => {
