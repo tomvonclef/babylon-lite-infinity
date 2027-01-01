@@ -664,6 +664,7 @@ export { createGridMaterial } from "./material/grid/grid-material.js";
 export type { GridMaterialOptions, GridVec3 } from "./material/grid/grid-material.js";
 export { createLineMaterial, setLineMaterialColor } from "./material/line/line-material.js";
 export type { LineMaterial, LineMaterialOptions } from "./material/line/line-material.js";
+export { addPbrMeshToTaskWhenReady, enableAsyncPbrPipelineCompilation } from "./material/pbr/enable-async-pbr-pipeline-compilation.js";
 export { createPbrNoColorMaterialView } from "./material/pbr/no-color-view.js";
 export { parseNodeMaterialFromSnippet } from "./material/node/node-material.js";
 export { createNodeMaterialBlockLoader } from "./material/node/node-block-loader.js";

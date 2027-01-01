@@ -15,6 +15,7 @@ import type { EnvironmentTextures } from "../../loader-env/load-env.js";
 
 import type { Renderable, DrawBinding, MeshGroupBuildResult, MeshRebuildResources } from "../../render/renderable.js";
 import { pbrBindingDecorator } from "./pbr-binding-decorator.js";
+import { pbrPipelineRecipe } from "./pbr-pipeline-hooks.js";
 import type { ShaderFragment } from "../../shader/fragment-types.js";
 import { acquireTexture } from "../../resource/texture-acquire.js";
 import { releaseTexture } from "../../resource/texture-release.js";
@@ -687,6 +688,7 @@ export async function buildPbrRenderables(scene: SceneContext, meshes: Mesh[], e
             r._worldCenter = sortCenter;
         }
         let _lastUboVersion = mat._uboVersion;
+        pbrPipelineRecipe?.(r, bindings, mat);
         return r;
     };
 

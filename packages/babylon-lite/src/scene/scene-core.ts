@@ -709,9 +709,10 @@ export async function buildScene(scene: SceneContext): Promise<void> {
 }
 
 let _prepareShaderPipelines: ((scene: SceneContext) => Promise<void>) | null = null;
-/** @internal Install the optional async ShaderMaterial preparation boundary. */
+/** @internal Install the optional async pipeline preparation boundary of one material family, beside any other's. */
 export function _installAsyncShaderPipelinePreparation(prepare: (scene: SceneContext) => Promise<void>): void {
-    _prepareShaderPipelines = prepare;
+    const previous = _prepareShaderPipelines;
+    _prepareShaderPipelines = previous ? (scene) => Promise.all([previous(scene), prepare(scene)]).then(() => undefined) : prepare;
 }
 
 let _overlaySceneRegistered: ((scene: SceneContext) => void) | undefined;

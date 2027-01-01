@@ -1,10 +1,14 @@
-# Module: Async ShaderMaterial Pipeline Compilation
+# Module: Async Pipeline Compilation
 
-> Package path: `packages/babylon-lite/src/material/shader/`
+> Package paths: `packages/babylon-lite/src/material/shader/` and `packages/babylon-lite/src/material/pbr/`
 
 ## Purpose
 
-This opt-in prepares ShaderMaterial render pipelines before `FrameGraph.build()` or before a caller-defined readiness boundary. It moves WebGPU pipeline compilation off the first synchronous `Renderable.bind()` without changing pixels, pipeline keys, descriptors, or the synchronous fallback. Standard, PBR, NodeMaterial, geometry-material, post-process, and effect pipelines are outside this module.
+Two opt-ins prepare the render pipelines of ShaderMaterial and of PBR materials before `FrameGraph.build()` or before a caller-defined readiness boundary. They move WebGPU pipeline compilation off the first synchronous `Renderable.bind()` without changing pixels, pipeline keys, descriptors, or the synchronous fallback. Standard, NodeMaterial, geometry-material, MeshLoD, post-process, and effect pipelines are outside this module.
+
+A browser compiles a pipeline from `createRenderPipeline` before it does anything else for the page. With large material plugins that can stop the picture for seconds. `createRenderPipelineAsync` compiles beside the frames. The browser still parses the shader text in line, which takes far less time.
+
+The sections up to Test Specification describe the ShaderMaterial half. [PBR materials](#pbr-materials) describes the other, which shares the scene walk.
 
 ## Public API Surface
 
@@ -103,9 +107,44 @@ PCF and ESM expose one internal RenderTask through their shadow state. CSM expos
 
 After device loss, recipes remain logical. Current-device bindings and the current-device cross-material cache are resolved only when preparation runs. No old-device binding is authoritative.
 
+The walk itself, `_prepareScenePipelines` in `frame-graph/prepare-scene-pipelines.ts`, belongs to neither family. Each enabler installs its own preparation with `_installAsyncShaderPipelinePreparation`, and registration awaits all of them. The renderables that the walk builds for pending task meshes are retired behind the next frame instead of disposed at once. They may be all that holds a material's textures until the tasks record, and the last release destroys a texture.
+
+## PBR materials
+
+```ts
+function enableAsyncPbrPipelineCompilation(engine: EngineContext): void;
+
+function addPbrMeshToTaskWhenReady(task: RenderTask, mesh: Mesh, opts?: { material?: PbrMaterialProps }): Promise<void>;
+```
+
+`enableAsyncPbrPipelineCompilation` is idempotent. Call it before adding PBR meshes to a scene. `registerScene` then also awaits every PBR pipeline that its render tasks will bind. Failures are reported and leave the synchronous path, as for ShaderMaterial. Meshes that join a registered scene later still bind synchronously, so they only avoid a compilation if a mesh of their variant was there at registration.
+
+`addPbrMeshToTaskWhenReady` is `addMeshToTask` for a live task whose pipeline may not exist yet. It compiles the pipeline while frames go on without the mesh, then adds the mesh and resolves. It works without the enabler. The task must have recorded, and its scene must already have built its PBR group, or it rejects. A failed compilation is reported, and the mesh is added with the synchronous path. The caller keeps the mesh, material and task alive until the promise settles. Removing the mesh from the task before that is not noticed, and it is added anyway. Without `opts.material` the mesh is added without an override, so `enableRenderTaskMeshRefresh` follows it as usual. It is one call, not a preparation and a later add, because a renderable owns a reference to each of its textures. Preparing with a temporary renderable and disposing of it before the add would destroy textures that nothing else holds.
+
+Device recovery does not know about the textures held during the wait. If it replaces one in place before the promise settles, the release that follows counts against the new texture and may destroy it. After a recovery, add such meshes again with fresh textures.
+
+The PBR group loads the shader code for optional features, such as normal maps, only if a mesh in the scene uses them when the group is built. So register the scene with at least one mesh that has the features of the detailed material. With an override that brings the scene's first normal map, for example, the bind group does not match its layout, and the GPU rejects it. `addMeshToTask` has the same limit.
+
+A typical use shows a large surface with a cheap material first:
+
+```ts
+mesh.material = cheap;
+addToScene(scene, mesh);
+await registerScene(scene);
+await addPbrMeshToTaskWhenReady(closeUpTask, mesh, { material: detailed });
+mesh.material = copyOfCloseUp;
+```
+
+`pbr-pipeline.ts` remains the single owner of PBR pipeline identity and construction. `pbr-pipeline-hooks.ts` holds two live bindings that are null unless this module installs them, so Rollup removes both from other bundles:
+
+- `pbrPipelineRecipe` tells the module which shader bindings and material each new PBR renderable binds its pipelines from. They are kept in a `WeakMap` keyed by renderable.
+- `pbrPipelineCapture` is set only inside one synchronous call of `getOrCreatePbrPipeline`. It takes the finished descriptor in place of `device.createRenderPipeline` and returns a placeholder. The placeholder leaves the pipeline cache before control can yield, and the descriptor goes to `createRenderPipelineAsync`.
+
+One promise is kept per shader bindings, target signature and alpha-to-coverage state while a compilation runs, so meshes of one variant share it. A synchronous bind meanwhile compiles its own pipeline, which then stays in the cache.
+
 ## Babylon.js Equivalence Map
 
-Babylon.js may compile render pipelines asynchronously before first use. Lite exposes the same scheduling capability only for ShaderMaterial and retains Lite's existing material-owned descriptor, cache, and synchronous bind behavior. This module changes when compilation occurs, not the pipeline state or shader result.
+Babylon.js may compile render pipelines asynchronously before first use. Lite exposes the same scheduling capability for ShaderMaterial and PBR materials and retains Lite's existing material-owned descriptor, cache, and synchronous bind behavior. This module changes when compilation occurs, not the pipeline state or shader result.
 
 ## Dependencies
 
@@ -131,10 +170,27 @@ Focused tests must prove:
 8. PCF, ESM, default CSM, and cached CSM internal tasks are traversed, including `_tasks` and `_staticTasks`;
 9. plain registration does not materialize unused shadow states;
 10. after switching to a second GPUDevice, both plain and cross-material-cache paths allocate new bindings/modules/pipelines and never read the first device's GPU objects;
-11. Standard, PBR, NodeMaterial, geometry, post-process, and effect pipeline creation counts are unchanged.
+11. enabling it for ShaderMaterial leaves Standard, PBR, NodeMaterial, geometry, post-process, and effect pipeline creation counts unchanged.
+
+For PBR materials, `async-pbr-pipeline-compilation.test.ts` must prove:
+
+1. an engine that did not opt in keeps the synchronous path;
+2. registration compiles each variant once, from the descriptor that the synchronous path submits, and no bind compiles again;
+3. both families can be enabled for one scene;
+4. textures survive whose only owner is a mesh that waits in a task, through registration and through `addPbrMeshToTaskWhenReady`;
+5. a mesh joins a live task only when its pipeline is ready, meshes of one variant share the compilation, and a task that has not recorded is refused;
+6. a synchronous bind during a compilation keeps its pipeline;
+7. a failed compilation is reported and falls back to the synchronous path.
+
+`render-opt-in-treeshake.test.ts` must prove that a bundle without these functions installs neither hook, so that a minifier folds their uses away.
 
 ## File Manifest
 
+- `packages/babylon-lite/src/frame-graph/prepare-scene-pipelines.ts`
+- `packages/babylon-lite/src/material/pbr/enable-async-pbr-pipeline-compilation.ts`
+- `packages/babylon-lite/src/material/pbr/pbr-pipeline-hooks.ts`
+- `packages/babylon-lite/src/material/pbr/pbr-pipeline.ts`
+- `packages/babylon-lite/src/material/pbr/pbr-renderable.ts`
 - `packages/babylon-lite/src/material/shader/enable-async-shader-pipeline-compilation.ts`
 - `packages/babylon-lite/src/material/shader/shader-pipeline.ts`
 - `packages/babylon-lite/src/material/shader/shader-pipeline-cache.ts`
