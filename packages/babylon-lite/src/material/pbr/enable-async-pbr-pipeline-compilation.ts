@@ -61,9 +61,10 @@ export function _prepareAsyncPbrPipelinesForScene(scene: SceneContext): Promise<
 /**
  * Add a mesh to a live task, like `addMeshToTask`, once the pipeline that its PBR material needs there is compiled.
  * Frames go on meanwhile without the mesh. Resolves when it has been added. The task must have recorded, and its scene
- * must be registered with PBR meshes in it. Keep the mesh, its material and the task until then: removing the mesh from
- * the task meanwhile does not stop it from being added. If the compilation fails, that is reported and the mesh is
- * added with the synchronous path.
+ * must be registered with PBR meshes in it, one of which has the optional features of this material, such as a normal
+ * map: their shader code loads at registration, and the GPU rejects the mesh without it. Keep the mesh, its material
+ * and the task until then: removing the mesh from the task meanwhile does not stop it from being added. If the
+ * compilation fails, that is reported and the mesh is added with the synchronous path.
  */
 export async function addPbrMeshToTaskWhenReady(task: RenderTask, mesh: Mesh, opts?: { material?: PbrMaterialProps }): Promise<void> {
     const recipes = installRecipes();

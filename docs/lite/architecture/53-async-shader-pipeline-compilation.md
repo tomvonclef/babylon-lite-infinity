@@ -123,6 +123,8 @@ function addPbrMeshToTaskWhenReady(task: RenderTask, mesh: Mesh, opts?: { materi
 
 Device recovery does not know about the textures held during the wait. If it replaces one in place before the promise settles, the release that follows counts against the new texture and may destroy it. After a recovery, add such meshes again with fresh textures.
 
+The PBR group loads the shader code for optional features, such as normal maps, only if a mesh in the scene uses them when the group is built. So register the scene with at least one mesh that has the features of the detailed material. With an override that brings the scene's first normal map, for example, the bind group does not match its layout, and the GPU rejects it. `addMeshToTask` has the same limit.
+
 A typical use shows a large surface with a cheap material first:
 
 ```ts
