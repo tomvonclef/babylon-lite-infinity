@@ -9,8 +9,8 @@ export type PbrPipelineBindings = Parameters<typeof getOrCreatePbrPipeline>[2];
  *  outside the lazy builder's namespace, so they are constant null, and every use folds away, unless a feature installs them. */
 export let pbrPipelineRecipe: ((renderable: Renderable, bindings: PbrPipelineBindings, material: PbrMaterialProps) => void) | null = null;
 
-/** @internal Takes a pipeline's descriptor in place of the device, and returns what stands in for the pipeline. */
-export let pbrPipelineCapture: ((descriptor: GPURenderPipelineDescriptor) => GPURenderPipeline) | null = null;
+/** @internal Takes a pipeline's descriptor and cache key in place of the device, and returns what stands in for the pipeline. */
+export let pbrPipelineCapture: ((descriptor: GPURenderPipelineDescriptor, key: string) => GPURenderPipeline) | null = null;
 
 /** @internal */
 export function _installPbrPipelineRecipe(tell: NonNullable<typeof pbrPipelineRecipe>): void {

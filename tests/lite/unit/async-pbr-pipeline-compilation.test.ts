@@ -15,7 +15,7 @@ import { createShaderMaterial } from "../../../packages/babylon-lite/src/materia
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh.js";
 import { setAlphaToCoverage } from "../../../packages/babylon-lite/src/render/alpha-to-coverage.js";
 import { clearSceneBGLCache } from "../../../packages/babylon-lite/src/render/scene-helpers.js";
-import { registerScene } from "../../../packages/babylon-lite/src/scene/scene-core.js";
+import { disposeScene, registerScene } from "../../../packages/babylon-lite/src/scene/scene-core.js";
 import { addToScene, createSceneContext, type SceneContext } from "../../../packages/babylon-lite/src/scene/scene.js";
 import { wgsl } from "../../../packages/babylon-lite/src/shader/wgsl.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
@@ -55,7 +55,16 @@ function makeEngine(compile: Compile = async (descriptor) => ({ ...descriptor })
 function makeMesh(material: Mesh["material"]): Mesh {
     const worldMatrix = new Float32Array(16);
     worldMatrix[0] = worldMatrix[5] = worldMatrix[10] = worldMatrix[15] = 1;
-    return { material, children: [], receiveShadows: false, morphTargets: null, worldMatrix, worldMatrixVersion: 1, _gpu: { indexCount: 3 } } as unknown as Mesh;
+    const buffer = () => ({ destroy: vi.fn() });
+    return {
+        material,
+        children: [],
+        receiveShadows: false,
+        morphTargets: null,
+        worldMatrix,
+        worldMatrixVersion: 1,
+        _gpu: { indexCount: 3, positionBuffer: buffer(), normalBuffer: buffer(), uvBuffer: buffer(), indexBuffer: buffer() },
+    } as unknown as Mesh;
 }
 
 function makeScene(engine: EngineContext): { scene: SceneContext; task: (name: string, autoMirror?: boolean) => RenderTask } {
@@ -286,5 +295,126 @@ describe("async PBR pipeline compilation", () => {
         const { engine } = makeEngine();
         const { task } = makeScene(engine);
         await expect(addPbrMeshToTaskWhenReady(task("paint", false), makeMesh(createPbrMaterial()))).rejects.toThrow("has not completed its initial build");
+    });
+
+    it("prepares depth-only shadow targets without a fragment stage", async () => {
+        const { engine, createRenderPipeline, createRenderPipelineAsync } = makeEngine();
+        enableAsyncPbrPipelineCompilation(engine);
+        const { scene } = makeScene(engine);
+        const shadowRt = createRenderTarget({ dFormat: "depth32float", samples: 1, size: { width: 64, height: 64 } });
+        const shadowTask = createRenderTask({ name: "shadow", rt: shadowRt, autoMirror: true }, engine, scene);
+        addTask(scene, shadowTask);
+        addToScene(scene, makeMesh(createPbrMaterial()));
+
+        await registerScene(scene);
+
+        expect(createRenderPipeline).not.toHaveBeenCalled();
+        expect(createRenderPipelineAsync).toHaveBeenCalledOnce();
+        expect(createRenderPipelineAsync.mock.calls[0]![0].fragment).toBeUndefined();
+        expect(createRenderPipelineAsync.mock.calls[0]![0].depthStencil?.format).toBe("depth32float");
+    });
+
+    it("compiles distinct pipelines for alpha-to-coverage materials on an MSAA target", async () => {
+        const { engine, createRenderPipeline, createRenderPipelineAsync } = makeEngine();
+        const { scene, task } = makeScene(engine);
+        task("city");
+        const msaaRt = createRenderTarget({ format: "rgba8unorm", dFormat: "depth32float", samples: 4, size: { width: 64, height: 64 } });
+        const msaaTask = createRenderTask({ name: "msaa", rt: msaaRt, autoMirror: false }, engine, scene);
+        addTask(scene, msaaTask);
+        addToScene(scene, makeMesh(createPbrMaterial()));
+        await registerScene(scene);
+        createRenderPipeline.mockClear();
+
+        const covered = textured();
+        setAlphaToCoverage(covered, true);
+        const plain = textured();
+        await Promise.all([
+            addPbrMeshToTaskWhenReady(msaaTask, makeMesh(createPbrMaterial()), { material: covered }),
+            addPbrMeshToTaskWhenReady(msaaTask, makeMesh(createPbrMaterial()), { material: plain }),
+        ]);
+
+        expect(createRenderPipeline).not.toHaveBeenCalled();
+        expect(createRenderPipelineAsync).toHaveBeenCalledTimes(2);
+        const a2cFlags = createRenderPipelineAsync.mock.calls.map(([desc]) => Boolean(desc.multisample?.alphaToCoverageEnabled));
+        expect(a2cFlags).toEqual([true, false]);
+    });
+
+    it("falls back cleanly when createRenderPipelineAsync rejects during registration and allows later retry", async () => {
+        const reported = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        let shouldFail = true;
+        const { engine, createRenderPipeline, createRenderPipelineAsync } = makeEngine(async (descriptor) => {
+            if (shouldFail) {
+                throw new Error("async compile rejected");
+            }
+            return { ...descriptor } as unknown as GPURenderPipeline;
+        });
+        enableAsyncPbrPipelineCompilation(engine);
+        const { scene, task } = makeScene(engine);
+        const city = task("city");
+        const paint = task("paint", false);
+        addToScene(scene, makeMesh(createPbrMaterial()));
+
+        await registerScene(scene);
+
+        expect(reported).toHaveBeenCalledOnce();
+        expect(createRenderPipeline).toHaveBeenCalledOnce();
+        expect(drawn(city)).toHaveLength(1);
+
+        // A subsequent async prep for another target/variant succeeds cleanly after rejection.
+        shouldFail = false;
+        createRenderPipeline.mockClear();
+        const mesh = makeMesh(textured());
+        await addPbrMeshToTaskWhenReady(paint, mesh);
+        expect(createRenderPipeline).not.toHaveBeenCalled();
+        expect(createRenderPipelineAsync).toHaveBeenCalledTimes(2);
+        expect(drawn(paint)).toEqual([mesh]);
+    });
+
+    it("skips adding a mesh if the scene or mesh is disposed while awaiting compilation", async () => {
+        let finishScene = (): void => undefined;
+        const sceneGate = new Promise<void>((resolve) => (finishScene = resolve));
+        const { engine } = makeEngine(async (descriptor) => {
+            await sceneGate;
+            return { ...descriptor } as unknown as GPURenderPipeline;
+        });
+        const { scene, task } = makeScene(engine);
+        task("city");
+        const paint = task("paint", false);
+        addToScene(scene, makeMesh(createPbrMaterial()));
+        await registerScene(scene);
+
+        const texture = makeTexture();
+        const mesh = makeMesh(createPbrMaterial());
+        const pending = addPbrMeshToTaskWhenReady(paint, mesh, { material: textured(texture) });
+        await Promise.resolve();
+        disposeScene(scene);
+        finishScene();
+        await pending;
+        disposeGpuResourceRetirements(engine);
+
+        expect(drawn(paint)).toEqual([]);
+
+        // Also test mesh disposal while awaiting compilation on a live scene.
+        let finishMesh = (): void => undefined;
+        const meshGate = new Promise<void>((resolve) => (finishMesh = resolve));
+        const second = makeEngine(async (descriptor) => {
+            await meshGate;
+            return { ...descriptor } as unknown as GPURenderPipeline;
+        });
+        const secondScene = makeScene(second.engine);
+        secondScene.task("city");
+        const secondPaint = secondScene.task("paint", false);
+        addToScene(secondScene.scene, makeMesh(createPbrMaterial()));
+        await registerScene(secondScene.scene);
+
+        const disposedMesh = makeMesh(createPbrMaterial());
+        const pendingMesh = addPbrMeshToTaskWhenReady(secondPaint, disposedMesh, { material: textured() });
+        await Promise.resolve();
+        disposedMesh._disposed = true;
+        finishMesh();
+        await pendingMesh;
+        disposeGpuResourceRetirements(second.engine);
+
+        expect(drawn(secondPaint)).toEqual([]);
     });
 });

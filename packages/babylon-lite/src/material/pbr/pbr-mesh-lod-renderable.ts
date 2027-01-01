@@ -162,6 +162,7 @@ interface MeshLoDBatchPacket {
     readonly arena: GPUBuffer;
     drawScratch: Uint32Array;
     instanceScratch: Float32Array;
+    instanceScratchU32: Uint32Array;
     readonly indirectScratch: Uint32Array;
     maxDrawVertices: number;
     maxInstances: number;
@@ -379,6 +380,7 @@ function ensureCpuInstanceCapacity(engine: EngineContext, batch: MeshLoDSceneBat
     );
     packet.instanceBuffer = instanceBuffer;
     packet.instanceScratch = instanceScratch;
+    packet.instanceScratchU32 = new Uint32Array(instanceScratch.buffer);
     packet.maxInstances = capacity;
     packet.bindGroup = bindGroup;
     retireGpuResources(engine, () => oldBuffer.destroy());
@@ -434,6 +436,7 @@ function updatePacketCpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet
     ensureCpuDrawCapacity(engine, batch, packet, drawCapacity);
     const draw = packet.drawScratch;
     const inst = packet.instanceScratch;
+    const instU32 = packet.instanceScratchU32;
     let vertexCount = 0;
     let instanceIndex = 0;
     let selectedMeshlets = 0;
@@ -442,7 +445,7 @@ function updatePacketCpu(engine: EngineContext, batch: MeshLoDSceneBatch, packet
         const localInstance = instanceIndex;
         packInstanceRecord(
             inst,
-            new Uint32Array(inst.buffer),
+            instU32,
             localInstance * (INSTANCE_STRIDE / 4),
             selection.worldMatrix,
             selection.instance.visible,
@@ -604,8 +607,14 @@ function updatePacket(engine: EngineContext, batch: MeshLoDSceneBatch, packet: M
 }
 
 /** Build the single indirect-draw `Renderable` for one MeshLoD batch, or `null`
- *  when the batch has no instances. */
-export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene: SceneContext, batch: MeshLoDSceneBatch): Promise<Renderable | null> {
+ *  when the batch has no instances. When staging on a shallow candidate batch, pass
+ *  the live scene batch as `owner` so `_isCurrent()` tracks live ownership once published. */
+export async function buildMeshLoDBatchRenderable(
+    engine: EngineContext,
+    _scene: SceneContext,
+    batch: MeshLoDSceneBatch,
+    owner: MeshLoDSceneBatch = batch
+): Promise<Renderable | null> {
     validateMeshLoDEngine(engine);
     if (batch.instances.length === 0) {
         return null;
@@ -662,6 +671,7 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
 
         const bindGroupLayout = meshLoDBindGroupLayout(engine, features.hasIbl);
         const toneMapping = _scene.imageProcessing?.toneMappingEnabled ? (_scene.imageProcessing.toneMapping ?? StandardToneMapping) : undefined;
+        const instanceScratch = new Float32Array(maxInstances * (INSTANCE_STRIDE / 4));
         const packet: MeshLoDBatchPacket = {
             features: shaderFeatures,
             fog,
@@ -677,7 +687,8 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
             materialState,
             arena: runtime.gpu.arena.buffer,
             drawScratch: new Uint32Array(maxDrawVertices * 4),
-            instanceScratch: new Float32Array(maxInstances * (INSTANCE_STRIDE / 4)),
+            instanceScratch,
+            instanceScratchU32: new Uint32Array(instanceScratch.buffer),
             indirectScratch: new Uint32Array(4),
             maxDrawVertices,
             maxInstances,
@@ -697,10 +708,10 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
                     return;
                 }
                 sceneDisposed = true;
-                for (const release of bindingPackets.values()) {
-                    release();
+                for (const release of [...bindingPackets.values()]) {
+                    release(fenced);
                 }
-                disposeDrawPacket(batch, packet);
+                disposeDrawPacket(engine, batch, packet, fenced);
                 const releaseMaterial = (): void => {
                     materialUbo.destroy();
                     for (const { texture, allocation } of textureLeases) {
@@ -714,7 +725,7 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
                 }
             },
         };
-        const bindingPackets = new Map<MeshLoDBatchPacket, () => void>();
+        const bindingPackets = new Map<MeshLoDBatchPacket, (fenced?: boolean) => void>();
         const packetByTarget = new WeakMap<RenderTargetSignature, { packet: MeshLoDBatchPacket; updateBatch: MeshLoDUpdateBatch }>();
         let sceneDisposed = false;
         let firstBinding = true;
@@ -726,7 +737,7 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
         const renderable: Renderable = {
             order: 100,
             isTransparent: false,
-            _isCurrent: () => !sceneDisposed && !runtime.disposed && batch._packet === packet && device === engine._device,
+            _isCurrent: () => !sceneDisposed && !runtime.disposed && (owner._packet === packet || (owner !== batch && batch._packet === packet)) && device === engine._device,
             bind(eng: EngineContext, sig: RenderTargetSignature): DrawBinding {
                 if (sceneDisposed) {
                     throw createMeshLoDError("MLOD_DISPOSED", "MeshLoD renderable has been disposed");
@@ -742,15 +753,15 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
                     firstBinding = false;
                     const ownedPacket = drawPacket;
                     packetByTarget.set(sig, { packet: ownedPacket, updateBatch });
-                    const release = (): void => {
+                    const release = (alreadyFenced?: boolean): void => {
                         unregister();
                         bindingPackets.delete(ownedPacket);
                         if (packetByTarget.get(sig)?.packet === ownedPacket) {
                             packetByTarget.delete(sig);
                         }
-                        disposeDrawPacket(batch, ownedPacket);
+                        disposeDrawPacket(eng, batch, ownedPacket, alreadyFenced);
                     };
-                    const unregister = updateBatch.addDisposer(release);
+                    const unregister = updateBatch.addDisposer(() => release(true));
                     bindingPackets.set(ownedPacket, release);
                 }
                 const passPacket = drawPacket;
@@ -772,16 +783,20 @@ export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene:
                         updatePacket(eng, batch, passPacket, context, updateBatch);
                     },
                     draw: (pass: GPURenderPassEncoder | GPURenderBundleEncoder): number => {
-                        if (passPacket.disposed || batch.asset._runtime.disposed || !passPacket.activeBindGroup || !passPacket.activeIndirectBuffer) {
+                        if (
+                            passPacket.disposed ||
+                            batch.asset._runtime.disposed ||
+                            !passPacket.activeBindGroup ||
+                            !passPacket.activeIndirectBuffer ||
+                            (passPacket.directVertices !== undefined && passPacket.directVertices <= 0)
+                        ) {
                             return 0;
                         }
                         pass.setBindGroup(1, passPacket.activeBindGroup);
                         if (passPacket.directVertices === undefined) {
                             pass.drawIndirect(passPacket.activeIndirectBuffer, 0);
-                        } else if (passPacket.directVertices > 0) {
-                            pass.draw(passPacket.directVertices);
                         } else {
-                            return 0;
+                            pass.draw(passPacket.directVertices);
                         }
                         return 1;
                     },
@@ -803,6 +818,7 @@ function createBindingPacket(engine: EngineContext, batch: MeshLoDSceneBatch, sh
     const drawVertexBuffer = device.createBuffer({ label: "mesh-lod-draw-vertices", size: shared.maxDrawVertices * DRAW_VERTEX_STRIDE, usage: BU.STORAGE | BU.COPY_DST });
     const instanceBuffer = device.createBuffer({ label: "mesh-lod-instances", size: shared.maxInstances * INSTANCE_STRIDE, usage: BU.STORAGE | BU.COPY_DST });
     const indirectBuffer = device.createBuffer({ label: "mesh-lod-indirect", size: 16, usage: BU.INDIRECT | BU.COPY_DST });
+    const instanceScratch = new Float32Array(shared.maxInstances * INSTANCE_WORDS);
     const packet: MeshLoDBatchPacket = {
         ...shared,
         drawVertexBuffer,
@@ -810,7 +826,8 @@ function createBindingPacket(engine: EngineContext, batch: MeshLoDSceneBatch, sh
         indirectBuffer,
         bindGroup: buildBindGroup(engine, shared.bindGroupLayout, shared.textures, drawVertexBuffer, instanceBuffer, shared.arena, shared.materialUbo, shared.environment),
         drawScratch: new Uint32Array(shared.maxDrawVertices * 4),
-        instanceScratch: new Float32Array(shared.maxInstances * INSTANCE_WORDS),
+        instanceScratch,
+        instanceScratchU32: new Uint32Array(instanceScratch.buffer),
         indirectScratch: new Uint32Array(4),
         cpuHistory: new Map(),
         disposed: false,
@@ -821,32 +838,52 @@ function createBindingPacket(engine: EngineContext, batch: MeshLoDSceneBatch, sh
         gpuBoundInstances: null,
         activeBindGroup: null,
         activeIndirectBuffer: null,
-        dispose: () => disposeDrawPacket(batch, packet),
+        dispose: (fenced) => disposeDrawPacket(engine, batch, packet, fenced),
     };
     return packet;
 }
 
-function disposeDrawPacket(batch: MeshLoDSceneBatch, packet: MeshLoDBatchPacket): void {
+function disposeDrawPacket(engine: EngineContext, batch: MeshLoDSceneBatch, packet: MeshLoDBatchPacket, fenced?: boolean): void {
     if (packet.disposed) {
         return;
     }
     packet.disposed = true;
     packet.cpuHistory.clear();
     batch.asset._runtime._frameSnapshots.delete(packet);
-    if (packet.gpuBatchState) {
-        batch.asset._runtime._frameSnapshots.delete(packet.gpuBatchState);
-        disposeMeshLoDGpuBatchState(packet.gpuBatchState);
+    const gpuBatchState = packet.gpuBatchState;
+    const gpuInstanceState = packet.gpuInstanceState;
+    if (gpuBatchState) {
+        batch.asset._runtime._frameSnapshots.delete(gpuBatchState);
         packet.gpuBatchState = null;
     }
-    if (packet.gpuInstanceState) {
-        disposeMeshLoDGpuInstanceState(packet.gpuInstanceState);
+    if (gpuInstanceState) {
         packet.gpuInstanceState = null;
     }
-    packet.drawVertexBuffer.destroy();
-    packet.instanceBuffer.destroy();
-    packet.indirectBuffer.destroy();
+    const drawVertexBuffer = packet.drawVertexBuffer;
+    const instanceBuffer = packet.instanceBuffer;
+    const indirectBuffer = packet.indirectBuffer;
     packet.drawScratch = new Uint32Array(0);
     packet.instanceScratch = new Float32Array(0);
+    packet.instanceScratchU32 = new Uint32Array(0);
     packet.activeBindGroup = null;
     packet.activeIndirectBuffer = null;
+    packet.gpuBindGroup = null;
+    packet.gpuBoundDrawVertices = null;
+    packet.gpuBoundInstances = null;
+    const destroyBuffers = (): void => {
+        if (gpuBatchState) {
+            disposeMeshLoDGpuBatchState(gpuBatchState);
+        }
+        if (gpuInstanceState) {
+            disposeMeshLoDGpuInstanceState(gpuInstanceState);
+        }
+        drawVertexBuffer.destroy();
+        instanceBuffer.destroy();
+        indirectBuffer.destroy();
+    };
+    if (fenced) {
+        destroyBuffers();
+    } else {
+        retireGpuResources(engine, destroyBuffers);
+    }
 }

@@ -1,17 +1,15 @@
 import type { EngineContext } from "../../engine/engine.js";
 import type { RenderTargetSignature } from "../../engine/render-target.js";
-import { targetSignatureKey } from "../../engine/render-target-signature.js";
 import { runGpuResourceCallbacks } from "../../engine/gpu-resource-retirement.js";
 import { _prepareScenePipelines } from "../../frame-graph/prepare-scene-pipelines.js";
 import { addMeshToTask, type RenderTask } from "../../frame-graph/render-task.js";
 import type { Mesh } from "../../mesh/mesh.js";
-import { _getAlphaToCoverageResolver } from "../../render/alpha-to-coverage-hook.js";
 import type { MeshRebuildResources, Renderable } from "../../render/renderable.js";
 import type { SceneContext } from "../../scene/scene-core.js";
 import { _installAsyncShaderPipelinePreparation } from "../../scene/scene-core.js";
 import { resolveMeshRebuild } from "../resolve-mesh-rebuild.js";
 import type { PbrMaterialProps } from "./pbr-material.js";
-import { getOrCreatePbrPipeline } from "./pbr-pipeline.js";
+import { _pbrPipelineKey, getOrCreatePbrPipeline } from "./pbr-pipeline.js";
 import { _installPbrPipelineRecipe, _withPbrPipelineCapture, type PbrPipelineBindings } from "./pbr-pipeline-hooks.js";
 
 interface PbrPipelineRecipe {
@@ -87,6 +85,9 @@ export async function addPbrMeshToTaskWhenReady(task: RenderTask, mesh: Mesh, op
         await preparePipeline(task.engine, task._targetSignature, recipe).catch((error: unknown) => {
             console.error("Async PBR pipeline preparation failed; the synchronous first-bind fallback remains available.", error);
         });
+        if (task._disposed || task.scene._z || mesh._disposed) {
+            return;
+        }
         addMeshToTask(task, mesh, opts); // without an override, the task may follow the mesh's own material
     } finally {
         runGpuResourceCallbacks(resources._lifetimeDisposers);
@@ -100,7 +101,7 @@ function preparePipeline(engine: EngineContext, signature: RenderTargetSignature
     if (!pending) {
         _pending.set(bindings, (pending = new Map()));
     }
-    const request = `${targetSignatureKey(signature)}|${signature._sampleCount > 1 && !!_getAlphaToCoverageResolver()?.(material)}`;
+    const request = _pbrPipelineKey(signature, material);
     const running = pending.get(request);
     if (running) {
         return running;
@@ -108,29 +109,29 @@ function preparePipeline(engine: EngineContext, signature: RenderTargetSignature
 
     const placeholder = {} as GPURenderPipeline;
     let descriptor: GPURenderPipelineDescriptor | undefined;
+    let key: string | undefined;
     _withPbrPipelineCapture(
-        (captured) => {
+        (captured, capturedKey) => {
             descriptor = captured;
+            key = capturedKey;
             return placeholder;
         },
         () => getOrCreatePbrPipeline(engine, signature, bindings, material)
     );
-    if (!descriptor) {
+    if (!descriptor || key === undefined) {
         return Promise.resolve(); // compiled before
     }
-    // Taken out before control can yield, so a bind meanwhile compiles its own, which then stays.
     const pipelines = bindings._pipelines;
-    const key = [...pipelines].find(([, pipeline]) => pipeline === placeholder)![0];
-    pipelines.delete(key);
     const requests = pending;
+    const pipelineKey = key;
     const compilation = engine._device
         .createRenderPipelineAsync(descriptor)
         .then((pipeline) => {
-            if (!pipelines.has(key)) {
-                pipelines.set(key, pipeline);
+            if (!pipelines.has(pipelineKey)) {
+                pipelines.set(pipelineKey, pipeline);
             }
         })
-        .finally(() => requests.delete(request));
-    requests.set(request, compilation);
+        .finally(() => requests.delete(pipelineKey));
+    requests.set(pipelineKey, compilation);
     return compilation;
 }

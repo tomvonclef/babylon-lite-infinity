@@ -151,7 +151,7 @@ async function stageMeshLoDBatches(engine: EngineContext, scene: SceneContext, b
             };
             const candidate: MeshLoDSceneBatch = { ...batch, _packet: undefined, renderable: undefined };
             staged.push({ batch, candidate });
-            const renderable = await pbr.buildMeshLoDBatchRenderable(engine, scene, candidate);
+            const renderable = await pbr.buildMeshLoDBatchRenderable(engine, scene, candidate, batch);
             if (renderable) {
                 renderable._rebuild = rebuild;
                 candidate.renderable = renderable;
@@ -176,10 +176,12 @@ function isLive(scene: SceneContext, batch: MeshLoDSceneBatch): boolean {
 function publish(scene: SceneContext, { batch, candidate }: StagedBatch): boolean {
     if (!isLive(scene, batch) || !candidate.renderable || candidate.renderable._isCurrent?.() === false) {
         packetOf(candidate)?.dispose(true);
+        candidate._packet = undefined;
         return false;
     }
     batch._packet = candidate._packet;
     batch.renderable = candidate.renderable;
+    candidate._packet = undefined;
     return true;
 }
 

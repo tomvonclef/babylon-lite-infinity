@@ -200,4 +200,15 @@ describe("decodeMeshLoDPage", () => {
         const { decoder } = mockDecoder({ indexValues: [0, 1, 5] });
         expectCode(() => decodeMeshLoDPage(storedPage, pageFor(storedPage), decoder), "MLOD_PAGE_INTEGRITY");
     });
+
+    it("validates expectedPageId against the stored page header before invoking the decoder", () => {
+        const storedPage = buildStoredPage(); // header pageId is 0
+        const { decoder, calls } = mockDecoder();
+        expectCode(() => decodeMeshLoDPage(storedPage, pageFor(storedPage), decoder, 1), "MLOD_PAGE_INTEGRITY");
+        expect(calls).toHaveLength(0);
+
+        const ok = decodeMeshLoDPage(storedPage, pageFor(storedPage), decoder, 0);
+        expect(ok.vertexCount).toBe(VERTEX_COUNT);
+        expect(calls).toHaveLength(2);
+    });
 });

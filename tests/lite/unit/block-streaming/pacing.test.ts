@@ -2,6 +2,7 @@ import { it, expect, vi } from "vitest";
 import { getEventListeners } from "node:events";
 import { deferred, fixture, tile, view } from "./fixture.js";
 import { confirmBlockFrame, disposeBlockStream, updateBlockStream } from "../../../../packages/babylon-lite/src/block-streaming/stream.js";
+import { canStart } from "../../../../packages/babylon-lite/src/block-streaming/pacing.js";
 
 function controlledUploads(useSpareUploadBudget = true) {
     const submits: string[] = [];
@@ -189,4 +190,28 @@ it("recovers after eight healthy samples with missing render timings", () => {
     expect(stream.stats.limited).toBe(false);
     tick([], [view()], 201, null);
     expect(stream.stats.limited).toBe(false);
+});
+it("enforces canStart() pool, reserve, background and limited-mode boundaries", () => {
+    // Pool full always blocks.
+    expect(canStart(0, 0, 4, 4, 0, false)).toBe(false);
+    expect(canStart(0, 0, 4, 4, 0, true)).toBe(false);
+    // Visible (tier 0) can use the reserved last slot in both normal and limited mode.
+    expect(canStart(0, 0, 3, 4, 1, false)).toBe(true);
+    expect(canStart(0, 0, 3, 4, 1, true)).toBe(true);
+    // Retention (tier 3) never starts new work.
+    expect(canStart(3, 0, 0, 4, 0, false)).toBe(false);
+    // Last slot is reserved for visible when limit > 1, but single-slot pools allow background.
+    expect(canStart(1, 0, 1, 2, 0, false)).toBe(false);
+    expect(canStart(1, 0, 0, 1, 0, false)).toBe(true);
+    expect(canStart(2, 0.1, 0, 1, 0, false)).toBe(true);
+    // Limited mode allows 1 warm (tier 1) start and pauses predictions (tier 2).
+    expect(canStart(1, 0, 0, 4, 0, true)).toBe(true);
+    expect(canStart(1, 0, 0, 4, 1, true)).toBe(false);
+    expect(canStart(2, 0.1, 0, 4, 0, true)).toBe(false);
+    // Normal mode allows 1 background start, plus a second urgent prediction (tier 2, score <= 0.25).
+    expect(canStart(1, 0, 0, 4, 0, false)).toBe(true);
+    expect(canStart(1, 0, 1, 4, 1, false)).toBe(false);
+    expect(canStart(2, 0.25, 1, 4, 1, false)).toBe(true);
+    expect(canStart(2, 0.26, 1, 4, 1, false)).toBe(false);
+    expect(canStart(2, 0.1, 2, 4, 2, false)).toBe(false);
 });

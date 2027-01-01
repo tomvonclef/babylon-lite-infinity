@@ -159,12 +159,21 @@ export function getOrCreatePbrBindings(
     return bindings;
 }
 
+function formatPbrPipelineKey(sig: RenderTargetSignature, useAlphaToCoverage: boolean): string {
+    return `${targetSignatureKey(sig)}${useAlphaToCoverage ? ":a2c" : ""}`;
+}
+
+/** @internal Cache key for a PBR pipeline within its shader bindings. */
+export function _pbrPipelineKey(sig: RenderTargetSignature, material: PbrMaterialProps): string {
+    return formatPbrPipelineKey(sig, sig._sampleCount > 1 && !!_getAlphaToCoverageResolver()?.(material));
+}
+
 /** Get-or-build the sig-specific pipeline on top of a PBR shader bindings. Called at bind() time. */
 export function getOrCreatePbrPipeline(engine: EngineContext, sig: RenderTargetSignature, bindings: _PbrShaderBindings, material: PbrMaterialProps): GPURenderPipeline {
     ensureDevice(engine);
     const alphaToCoverageResolver = _getAlphaToCoverageResolver();
     const useAlphaToCoverage = sig._sampleCount > 1 && !!alphaToCoverageResolver?.(material);
-    const key = `${targetSignatureKey(sig)}${useAlphaToCoverage ? ":a2c" : ""}`;
+    const key = formatPbrPipelineKey(sig, useAlphaToCoverage);
     const cached = bindings._pipelines.get(key);
     if (cached) {
         return cached;
@@ -226,7 +235,10 @@ export function getOrCreatePbrPipeline(engine: EngineContext, sig: RenderTargetS
             ...(_rightHanded && { frontFace: composed._prim?.frontFace === "cw" ? "ccw" : "cw" }),
         },
     };
-    const pipeline = pbrPipelineCapture ? pbrPipelineCapture(descriptor) : device.createRenderPipeline(descriptor);
+    if (pbrPipelineCapture) {
+        return pbrPipelineCapture(descriptor, key);
+    }
+    const pipeline = device.createRenderPipeline(descriptor);
     bindings._pipelines.set(key, pipeline);
     return pipeline;
 }
