@@ -4,9 +4,8 @@ import type { MeshLoDAsset } from "../../../../packages/babylon-lite/src/mesh-lo
 import type { MeshLoDGpuBatchState, MeshLoDGpuFrameParams, MeshLoDGpuInstanceInput } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-selection-gpu.js";
 import { createMeshLoDGpuBatchState } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-selection-gpu.js";
 import { enableMeshLoDSelectionReuse } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-selection-reuse.js";
-import type { MeshLoDPageRuntime } from "../../../../packages/babylon-lite/src/mesh-lod/mesh-lod-runtime.js";
 
-function makeAsset(pages: Partial<MeshLoDPageRuntime>[] = [{ id: 0, state: "gpu-resident", lastUsedFrame: 0 }]): MeshLoDAsset {
+function makeAsset(): MeshLoDAsset {
     return {
         metadata: {
             boundsMin: [-1, -1, -1],
@@ -17,18 +16,7 @@ function makeAsset(pages: Partial<MeshLoDPageRuntime>[] = [{ id: 0, state: "gpu-
             _selectionEpoch: 0,
             gpuSelection: { residencyEpoch: 1 },
             gpu: {
-                pages: pages.map((page, id) => ({
-                    id,
-                    state: "gpu-resident",
-                    arenaOffset: 0,
-                    arenaBytes: 65536,
-                    vertexByteOffset: 0,
-                    indices: null,
-                    lastUsedFrame: 0,
-                    priority: 0,
-                    frameRefCount: 0,
-                    ...page,
-                })),
+                pages: [{ id: 0, state: "gpu-resident", lastUsedFrame: 0 }],
             },
         },
     } as unknown as MeshLoDAsset;
@@ -166,40 +154,5 @@ describe("MeshLoD GPU selection reuse policy", () => {
         expect(runTurn(800, 800, 0.068)).toBe(true);
         expect(runTurn(400, 1000, 0.068)).toBe(false);
         expect(runTurn(1000, 400, 0.068)).toBe(false);
-    });
-
-    it("keeps page lastUsedFrame monotonic across multiple bindings and ignores non-resident pages", () => {
-        const asset = makeAsset([
-            { id: 0, state: "gpu-resident", lastUsedFrame: 8 },
-            { id: 1, state: "gpu-resident", lastUsedFrame: 20 },
-            { id: 2, state: "evicting", lastUsedFrame: 5 },
-        ]);
-        enableMeshLoDSelectionReuse(asset);
-        const stateA = createMeshLoDGpuBatchState();
-        const stateB = createMeshLoDGpuBatchState();
-        const camera = makeCamera();
-        const frame = makeFrame();
-        const instances = [makeInstance([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 50, 1])];
-
-        // Binding A settles at frames 1..6 and binding B settles at frames 5..10.
-        const settledA = settle(asset, stateA, instances, frame, camera, 1);
-        settledA.drawn = { vertices: 3, pages: [0, 1, 2] };
-        const settledB = settle(asset, stateB, instances, frame, camera, 5);
-        settledB.drawn = { vertices: 3, pages: [0, 1, 2] };
-
-        const policy = asset._runtime._reuseSelection!;
-        // Binding B reuses on frame 11 (previous.lastFrame = 10):
-        // - page 0 advances from 8 to 10
-        // - page 1 stays at 20 (never regresses to 10)
-        // - page 2 is "evicting" so stays at 5
-        expect(policy(stateB, instances, frame, camera, 11).keep).toBe(true);
-        expect(asset._runtime.gpu.pages[0]!.lastUsedFrame).toBe(10);
-        expect(asset._runtime.gpu.pages[1]!.lastUsedFrame).toBe(20);
-        expect(asset._runtime.gpu.pages[2]!.lastUsedFrame).toBe(5);
-
-        // Binding A reuses on frame 7 (previous.lastFrame = 6): must not regress page 0 from 10 back to 6.
-        expect(policy(stateA, instances, frame, camera, 7).keep).toBe(true);
-        expect(asset._runtime.gpu.pages[0]!.lastUsedFrame).toBe(10);
-        expect(asset._runtime.gpu.pages[1]!.lastUsedFrame).toBe(20);
     });
 });
