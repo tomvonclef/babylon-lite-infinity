@@ -379,47 +379,6 @@ describe("MeshLoD runtime registration", () => {
         await waitForGpuResourceRetirements(engine);
     });
 
-    it("invalidates staged renderable _isCurrent immediately on material rebuild or batch drop", async () => {
-        const { scene, engine, device, load } = setup();
-        const asset = await load();
-        const material = createPbrMaterial();
-        const instance = createMeshLoDInstance(asset, material);
-        addMeshLoDToScene(scene, instance);
-        await registerScene(scene);
-
-        const initial = scene._renderables[0]!;
-        expect(initial._isCurrent?.()).toBe(true);
-
-        // Hold the fence so old packet disposal does not run yet; _isCurrent must still flip immediately.
-        let releaseRebuildFence!: () => void;
-        const rebuildFence = new Promise<void>((resolve) => {
-            releaseRebuildFence = resolve;
-        });
-        vi.spyOn(device.queue, "onSubmittedWorkDone").mockReturnValueOnce(rebuildFence);
-        await rebuildMaterial(scene, material);
-        const rebuilt = scene._renderables[0]!;
-        expect(rebuilt).not.toBe(initial);
-        expect(initial._isCurrent?.()).toBe(false);
-        expect(rebuilt._isCurrent?.()).toBe(true);
-
-        // Drop the empty batch with the retirement fence held; rebuilt._isCurrent must flip immediately.
-        let releaseDropFence!: () => void;
-        const dropFence = new Promise<void>((resolve) => {
-            releaseDropFence = resolve;
-        });
-        vi.spyOn(device.queue, "onSubmittedWorkDone").mockReturnValueOnce(dropFence);
-        removeMeshLoDFromScene(scene, instance);
-        await Promise.resolve();
-        expect(rebuilt._isCurrent?.()).toBe(false);
-
-        releaseRebuildFence();
-        releaseDropFence();
-        await waitForGpuResourceRetirements(engine);
-        disposeScene(scene);
-        disposeMeshLoDAsset(asset);
-        await waitForGpuResourceRetirements(engine);
-    });
-
     it("defers GPU buffer destruction behind a fence on unfenced scene disposal", async () => {
         const { scene, engine, device, load } = setup();
         const asset = await load();

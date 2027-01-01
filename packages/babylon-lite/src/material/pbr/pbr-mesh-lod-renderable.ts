@@ -607,14 +607,8 @@ function updatePacket(engine: EngineContext, batch: MeshLoDSceneBatch, packet: M
 }
 
 /** Build the single indirect-draw `Renderable` for one MeshLoD batch, or `null`
- *  when the batch has no instances. When staging on a shallow candidate batch, pass
- *  the live scene batch as `owner` so `_isCurrent()` tracks live ownership once published. */
-export async function buildMeshLoDBatchRenderable(
-    engine: EngineContext,
-    _scene: SceneContext,
-    batch: MeshLoDSceneBatch,
-    owner: MeshLoDSceneBatch = batch
-): Promise<Renderable | null> {
+ *  when the batch has no instances. */
+export async function buildMeshLoDBatchRenderable(engine: EngineContext, _scene: SceneContext, batch: MeshLoDSceneBatch): Promise<Renderable | null> {
     validateMeshLoDEngine(engine);
     if (batch.instances.length === 0) {
         return null;
@@ -737,7 +731,7 @@ export async function buildMeshLoDBatchRenderable(
         const renderable: Renderable = {
             order: 100,
             isTransparent: false,
-            _isCurrent: () => !sceneDisposed && !runtime.disposed && (owner._packet === packet || (owner !== batch && batch._packet === packet)) && device === engine._device,
+            _isCurrent: () => !sceneDisposed && !runtime.disposed && batch._packet === packet && device === engine._device,
             bind(eng: EngineContext, sig: RenderTargetSignature): DrawBinding {
                 if (sceneDisposed) {
                     throw createMeshLoDError("MLOD_DISPOSED", "MeshLoD renderable has been disposed");
