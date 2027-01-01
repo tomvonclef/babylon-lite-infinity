@@ -23,7 +23,8 @@ export const MLOD_MAGIC = "MESHLOD\0";
 export const FORMAT_MAJOR = 1;
 export const FORMAT_MINOR = 0;
 export const READER_MAJOR = 1;
-export const READER_MINOR = 0;
+/** 1.1 reads stored pages without the padding to 64 KiB steps. */
+export const READER_MINOR = 1;
 export const ENDIAN_TAG = 0x01020304;
 
 export const HEADER_SIZE = 256;
@@ -728,6 +729,8 @@ function parsePages(reader: Reader, pageTable: MeshLoDSectionEntry, pageData: Me
     }
     const size = header.totalFileBytes;
     const available = reader.bytes.length;
+    // Files that ask for reader 1.1 leave out the padding. GPU slots stay 64 KiB either way.
+    const storedStep = header.minReaderMajor === 1 && header.minReaderMinor >= 1 ? SECTION_ALIGNMENT : PAGE_ALIGNMENT;
     const pages: MeshLoDPageRecord[] = [];
     const ranges: Array<[number, number]> = [];
     let previousPageEnd = pageData.offset;
@@ -745,8 +748,8 @@ function parsePages(reader: Reader, pageTable: MeshLoDSectionEntry, pageData: Me
         const vertexByteOffset = reader.u32(base + PT.vertexByteOffset);
         const indexByteOffset = reader.u32(base + PT.indexByteOffset);
 
-        if (offset % PAGE_ALIGNMENT !== 0 || storedBytes % PAGE_ALIGNMENT !== 0 || storedBytes < PAGE_ALIGNMENT || storedBytes > PAGE_MAX_BYTES) {
-            throw fail("MLOD_INVALID_LAYOUT", "page violates 64-256 KiB alignment", { pageId: p, byteOffset: base });
+        if (offset % storedStep !== 0 || storedBytes % storedStep !== 0 || storedBytes < storedStep || storedBytes > PAGE_MAX_BYTES) {
+            throw fail("MLOD_INVALID_LAYOUT", "stored page violates its alignment or the 256 KiB limit", { pageId: p, byteOffset: base, expected: storedStep });
         }
         if (decodedBytes === 0 || decodedBytes > PAGE_MAX_BYTES || decodedBytes % 4 !== 0) {
             throw fail("MLOD_INVALID_LAYOUT", "decoded page allocation is outside the format limits", {

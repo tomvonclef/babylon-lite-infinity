@@ -50,8 +50,8 @@ function alignUp(value: number, alignment: number): number {
     return Math.ceil(value / alignment) * alignment;
 }
 
-/** Build a valid minimal container. */
-export function buildMinimalContainer(): Fixture {
+/** Build a valid minimal container. `padded: false` stores the page without filling 64 KiB, as reader 1.1 allows. */
+export function buildMinimalContainer({ padded = true }: { padded?: boolean } = {}): Fixture {
     const provJson = '{"cgltfRevision":"cgltf-rev","meshoptimizerRevision":"meshopt-rev","toolVersion":"1.0.0-test"}';
     const prov = new TextEncoder().encode(provJson);
 
@@ -60,7 +60,8 @@ export function buildMinimalContainer(): Fixture {
     const nodeBytes = 32;
     const refBytes = 4;
     const pageTableBytes = 64;
-    const pageBytes = PAGE_ALIGNMENT; // one 64 KiB page
+    const pageAlignment = padded ? PAGE_ALIGNMENT : 64;
+    const pageBytes = alignUp(92, pageAlignment); // one page: a 64-byte header and 28 encoded bytes
 
     const directoryOffset = alignUp(HEADER_SIZE, 64);
     const directoryBytes = 7 * SECTION_ENTRY_SIZE;
@@ -77,7 +78,7 @@ export function buildMinimalContainer(): Fixture {
     cursor = refOffset + refBytes;
     const pageTableOffset = alignUp(cursor, 64);
     cursor = pageTableOffset + pageTableBytes;
-    const pageDataOffset = alignUp(cursor, PAGE_ALIGNMENT);
+    const pageDataOffset = alignUp(cursor, pageAlignment);
     const totalBytes = pageDataOffset + pageBytes;
     const bootstrapBytes = totalBytes; // the single pinned page is last
 
@@ -147,7 +148,7 @@ export function buildMinimalContainer(): Fixture {
     wU64(pageTableOffset + 0, pageDataOffset);
     wU32(pageTableOffset + 8, pageBytes); // stored
     wU32(pageTableOffset + 12, pageBytes); // meaningful
-    wU32(pageTableOffset + 16, pageBytes); // decoded
+    wU32(pageTableOffset + 16, alignUp(6 * 24 + 6 * 2, pageAlignment)); // decoded
     // crc filled after page bytes are written
     wU32(pageTableOffset + 24, 6); // vertexCount
     wU32(pageTableOffset + 28, 6); // localIndexCount
@@ -202,7 +203,7 @@ export function buildMinimalContainer(): Fixture {
     entry(3, 4, 0x1, nodeOffset, nodeBytes, nodeBytes, 1, 32, 64);
     entry(4, 5, 0x1, refOffset, refBytes, refBytes, 1, 4, 64);
     entry(5, 6, 0x1, pageTableOffset, pageTableBytes, pageTableBytes, 1, 64, 64);
-    entry(6, 7, 0x1 | 0x8, pageDataOffset, pageBytes, pageBytes, 1, 0, PAGE_ALIGNMENT);
+    entry(6, 7, 0x1 | 0x8, pageDataOffset, pageBytes, pageBytes, 1, 0, pageAlignment);
     const directoryCrc = crc32c(bytes, directoryOffset, directoryOffset + directoryBytes);
 
     // ── Header ──
@@ -211,7 +212,7 @@ export function buildMinimalContainer(): Fixture {
     wU16(8, 1); // format major
     wU16(10, 0); // format minor
     wU16(12, 1); // min reader major
-    wU16(14, 0); // min reader minor
+    wU16(14, padded ? 0 : 1); // min reader minor
     wU32(16, 0x01020304); // endian tag
     wU32(20, HEADER_SIZE); // header bytes
     wU32(24, 0); // container flags

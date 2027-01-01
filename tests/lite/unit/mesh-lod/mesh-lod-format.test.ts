@@ -444,6 +444,21 @@ describe("parseMeshLoDContainer — mutation matrix", () => {
         expect(() => parseMeshLoDContainer(bytes, true)).toThrowError(expect.objectContaining({ code: "MLOD_PAGE_INTEGRITY", pageId: 0 }));
     });
 
+    it("reads pages without padding only from files that ask for reader 1.1", () => {
+        const { bytes, layout } = buildMinimalContainer({ padded: false });
+        const { header, pageRecords } = parseMeshLoDContainer(bytes);
+        expect(bytes.length).toBeLessThan(64 * 1024);
+        expect([header.minReaderMajor, header.minReaderMinor]).toEqual([1, 1]);
+        expect([pageRecords[0]!.offset, pageRecords[0]!.storedBytes]).toEqual([layout.pageDataOffset, 128]);
+
+        const older = bytes.slice();
+        dv(older).setUint16(14, 0, true);
+        resealContainer(older);
+        expect(() => parseMeshLoDContainer(older)).toThrowError(expect.objectContaining({ code: "MLOD_INVALID_LAYOUT", pageId: 0 }));
+    });
+
+    it("newer required reader minor", () => expectParseError((b) => dv(b).setUint16(14, 2, true), "MLOD_UNSUPPORTED_VERSION"));
+
     it("section entry reserved not zero", () =>
         expectParseError((b, layout) => {
             b[layout.firstEntry + 48] = 1;

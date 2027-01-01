@@ -138,7 +138,14 @@ No feature registration or mutable cache allocation runs at module import.
 Version 1 `.mlod` is little-endian: a 256-byte header, 64-byte directory
 entries, required provenance/groups/clusters/hierarchy/page-reference/
 page-table/page-data sections, and 64 KiB-aligned stored pages of at most
-256 KiB. The header records the source mesh/primitive, bounds, counts,
+256 KiB. A file that requires reader 1.1 (`minReaderMinor` 1) may store its
+pages in 64-byte steps instead, without the zeros that fill them to 64 KiB.
+That makes the download smaller. Older readers reject it with
+`MLOD_UNSUPPORTED_VERSION`, files that require reader 1.0 load as before, and
+decoded pages take the same GPU slots. MegameshCLI writes padded pages, so an
+application repacks them after the conversion.
+
+The header records the source mesh/primitive, bounds, counts,
 source digest, and build fingerprint. Header, directory, metadata, and
 individual stored pages carry CRC32C checks; required unknown sections or
 incompatible versions fail explicitly. The reader's authoritative layout
