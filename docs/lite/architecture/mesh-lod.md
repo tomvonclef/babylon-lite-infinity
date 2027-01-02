@@ -326,11 +326,11 @@ it again resets the policy. Without it the renderer continues selecting every fr
 - Even on reuse, update camera-relative instance data, protect resident pages until
   submission drains, and carry forward demand. A fresh selection uses indirect drawing.
   Only its own accepted, non-overflowing GPU readback can supply a direct draw count
-  (three vertices per triangle). Zero vertices skip bind-group binding and the draw. Retry selection after
+  (three vertices per triangle). Zero vertices skip the draw. Retry selection after
   twelve waiting frames. Invalidate recorded bundles when the direct count changes
   or drawing switches between direct and indirect.
 - The same readback lists the pages its clusters came from. A reused frame has no
-  readback of its own, so renew those resident pages' LRU age monotonically to at least the last submitted frame.
+  readback of its own, so renew those pages' LRU age to the last submitted frame.
   Otherwise cache pressure could evict geometry that is still on screen. Pages the
   selection did not use keep aging. An aborted frame renews nothing for itself.
 - Test with the repository's MeshLoD fixture and mock device. Exercise changing views,
@@ -837,10 +837,8 @@ fallbacks retained by still-live scene registries. Range sources reject later
 reads with `MLOD_DISPOSED` and cannot restore backing bytes from a late response.
 Public metadata and transferred-byte diagnostics remain available.
 
-Disposal aborts outstanding work and clears draw state. Unfenced batch teardown
-marks packets disposed and clears CPU state immediately, while retiring draw,
-instance, indirect, compute, and material GPU buffers behind the submission fence.
-Once disposed, an asset cannot be rendered again.
+Disposal aborts outstanding work and clears draw state. Once disposed,
+an asset cannot be rendered again.
 
 ### 14.3 Device recovery
 

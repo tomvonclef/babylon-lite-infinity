@@ -346,62 +346,6 @@ function commitPage(engine: EngineContext, arena: MeshLoDArena, page: MeshLoDPag
     page.state = "gpu-resident";
 }
 
-function createPageRuntimes(pageRecords: readonly MeshLoDPageRecord[]): MeshLoDPageRuntime[] {
-    return pageRecords.map((record, id) => ({
-        id,
-        state: "unrequested" as MeshLoDPageState,
-        arenaOffset: -1,
-        arenaBytes: 0,
-        vertexByteOffset: record.vertexByteOffset,
-        indices: null,
-        lastUsedFrame: 0,
-        priority: 0,
-        frameRefCount: 0,
-    }));
-}
-
-function uploadPinnedPage(
-    engine: EngineContext,
-    arena: MeshLoDArena,
-    page: MeshLoDPageRuntime,
-    record: MeshLoDPageRecord,
-    encoded: Uint8Array,
-    decoder: MeshoptDecoderModule,
-    recovery: boolean,
-    pinnedBytes?: number
-): void {
-    let decoded: DecodedMeshLoDPage;
-    try {
-        decoded = decodeMeshLoDPage(encoded, record, decoder, page.id);
-    } catch (cause) {
-        if (recovery) {
-            throw createMeshLoDError("MLOD_DEVICE_RECOVERY", "failed to re-decode a pinned coarse page during device recovery", {
-                pageId: page.id,
-                actual: (cause as MeshLoDError)?.message,
-            });
-        }
-        // The decoder sees one page. Say which one, and where it is in the file.
-        const error: MeshLoDError = Object.assign(cause as MeshLoDError, { pageId: page.id, byteOffset: record.offset });
-        page.state = "terminal-failed";
-        page.terminalError = error;
-        throw error; // A pinned failure fails initialization (architecture 11.3).
-    }
-    const offset = allocateArenaRun(arena, record.decodedBytes, true);
-    if (offset === null) {
-        throw recovery
-            ? createMeshLoDError("MLOD_DEVICE_RECOVERY", "recovered geometry arena cannot hold the pinned coarse pages", { pageId: page.id })
-            : createMeshLoDError("MLOD_BUDGET_TOO_SMALL", "pinned pages do not fit the geometry arena", { pageId: page.id, expected: pinnedBytes });
-    }
-    try {
-        commitPage(engine, arena, page, record, offset, decoded);
-    } catch (cause) {
-        if (recovery) {
-            throw createMeshLoDError("MLOD_DEVICE_RECOVERY", "failed to upload a pinned coarse page during device recovery", { pageId: page.id, cause });
-        }
-        throw cause;
-    }
-}
-
 /** Decode, upload, and mark GPU-resident every pinned coarse page, and allocate the
  *  immutable geometry arena. Runs after metadata validation and before the asset is
  *  registerable. Fine pages are left `unrequested`. Throws before any GPU allocation
@@ -428,7 +372,17 @@ async function prepareCoarseResidency(
     const decoder = await getMeshLoDPageDecoder();
     throwIfAborted(signal);
 
-    const pages = createPageRuntimes(parsed.pageRecords);
+    const pages: MeshLoDPageRuntime[] = parsed.pageRecords.map((record, id) => ({
+        id,
+        state: "unrequested" as MeshLoDPageState,
+        arenaOffset: -1,
+        arenaBytes: 0,
+        vertexByteOffset: record.vertexByteOffset,
+        indices: null,
+        lastUsedFrame: 0,
+        priority: 0,
+        frameRefCount: 0,
+    }));
     const device = engine._device;
     const arena = createMeshLoDArena(engine, settings.cacheCapacityBytes, pinnedBytes);
 
@@ -461,7 +415,21 @@ async function prepareCoarseResidency(
                 sliceStart = performance.now();
             }
             const stored = coarseBytes.subarray(record.offset, record.offset + record.storedBytes);
-            uploadPinnedPage(engine, arena, page, record, stored, decoder, false, pinnedBytes);
+            let decoded;
+            try {
+                decoded = decodeMeshLoDPage(stored, record, decoder);
+            } catch (cause) {
+                // The decoder sees one page. Say which one, and where it is in the file.
+                const error: MeshLoDError = Object.assign(cause as MeshLoDError, { pageId: id, byteOffset: record.offset });
+                page.state = "terminal-failed";
+                page.terminalError = error;
+                throw error; // A pinned failure fails initialization (architecture 11.3).
+            }
+            const arenaOffset = allocateArenaRun(arena, record.decodedBytes, true);
+            if (arenaOffset === null) {
+                throw createMeshLoDError("MLOD_BUDGET_TOO_SMALL", "pinned pages do not fit the geometry arena", { pageId: id, expected: pinnedBytes });
+            }
+            commitPage(engine, arena, page, record, arenaOffset, decoded);
             residentPageCount++;
         }
         throwIfAborted(signal);
@@ -698,7 +666,7 @@ function commitStreamedPage(runtime: MeshLoDAssetRuntime, pageId: number, bytes:
     page.state = "decoding";
     let decoded: DecodedMeshLoDPage;
     try {
-        decoded = decodeMeshLoDPage(bytes, record, runtime.decoderModule, pageId);
+        decoded = decodeMeshLoDPage(bytes, record, runtime.decoderModule);
     } catch (cause) {
         failStreamedPage(runtime, pageId, cause as MeshLoDError);
         return;
@@ -847,45 +815,12 @@ export function stepMeshLoDStreaming(
     refreshMeshLoDStreamingDiagnostics(runtime);
 }
 
-function scheduleHeldPageRelease(runtime: MeshLoDAssetRuntime, held: readonly MeshLoDPageRuntime[]): void {
-    if (held.length === 0) {
-        return;
-    }
-    const generation = runtime.generation;
-    retireGpuResources(runtime.engine, () => {
-        for (const page of held) {
-            if (page.frameRefCount > 0) {
-                page.frameRefCount--;
-            }
-            if (page.frameRefCount === 0 && page.state === "evicting" && !runtime.disposed && runtime.generation === generation && runtime.gpu.pages[page.id] === page) {
-                const evicted: number[] = [];
-                evictMeshLoDPage(runtime.gpu.arena, page, evicted);
-                applyStreamedEvictions(runtime, evicted);
-                refreshMeshLoDStreamingDiagnostics(runtime);
-            }
-        }
-    });
-}
-
-/** Protect every currently GPU-resident page for one GPU submission without updating
- *  LRU age or allocating intermediate ID arrays/sets on the frame hot path. */
-export function holdResidentMeshLoDPages(runtime: MeshLoDAssetRuntime): void {
-    const held: MeshLoDPageRuntime[] = [];
-    for (const page of runtime.gpu.pages) {
-        if (page.state !== "gpu-resident") {
-            continue;
-        }
-        page.frameRefCount++;
-        held.push(page);
-    }
-    scheduleHeldPageRelease(runtime, held);
-}
-
 /** Keep allocations used by this submission alive until its fence drains. GPU work
  *  initially protects every advertised resident page, but only feedback from actual
  *  selected clusters (or synchronous CPU selection) updates LRU age. */
 export function holdMeshLoDPages(runtime: MeshLoDAssetRuntime, ids: readonly number[], frame: number, selected: boolean): void {
     const held: MeshLoDPageRuntime[] = [];
+    const generation = runtime.generation;
     const coordinator = _meshLoDFrameCoordinators?.get(runtime.engine);
     for (const id of new Set(ids)) {
         const page = runtime.gpu.pages[id];
@@ -908,7 +843,22 @@ export function holdMeshLoDPages(runtime: MeshLoDAssetRuntime, ids: readonly num
         }
         held.push(page);
     }
-    scheduleHeldPageRelease(runtime, held);
+    if (held.length === 0) {
+        return;
+    }
+    retireGpuResources(runtime.engine, () => {
+        for (const page of held) {
+            if (page.frameRefCount > 0) {
+                page.frameRefCount--;
+            }
+            if (page.frameRefCount === 0 && page.state === "evicting" && !runtime.disposed && runtime.generation === generation && runtime.gpu.pages[page.id] === page) {
+                const evicted: number[] = [];
+                evictMeshLoDPage(runtime.gpu.arena, page, evicted);
+                applyStreamedEvictions(runtime, evicted);
+                refreshMeshLoDStreamingDiagnostics(runtime);
+            }
+        }
+    });
 }
 
 /** Collect one producer's demand until the enclosing engine frame submits. A missing
@@ -1194,7 +1144,17 @@ export function _recoverMeshLoDAsset(engine: EngineContext, runtime: MeshLoDAsse
     _disposeMeshLoDScheduler(runtime);
 
     const pinnedBytes = pinnedAllocationBytes(runtime.pageRecords);
-    const pages = createPageRuntimes(runtime.pageRecords);
+    const pages: MeshLoDPageRuntime[] = runtime.pageRecords.map((record, id) => ({
+        id,
+        state: "unrequested" as MeshLoDPageState,
+        arenaOffset: -1,
+        arenaBytes: 0,
+        vertexByteOffset: record.vertexByteOffset,
+        indices: null,
+        lastUsedFrame: 0,
+        priority: 0,
+        frameRefCount: 0,
+    }));
     const arena = createMeshLoDArena(engine, runtime.settings.cacheCapacityBytes, pinnedBytes);
 
     let residentPageCount = 0;
@@ -1208,7 +1168,24 @@ export function _recoverMeshLoDAsset(engine: EngineContext, runtime: MeshLoDAsse
             if (!encoded) {
                 throw createMeshLoDError("MLOD_DEVICE_RECOVERY", "retained pinned coarse bytes are unavailable for device recovery", { pageId: id });
             }
-            uploadPinnedPage(engine, arena, pages[id]!, record, encoded, runtime.decoderModule, true);
+            let decoded: DecodedMeshLoDPage;
+            try {
+                decoded = decodeMeshLoDPage(encoded, record, runtime.decoderModule);
+            } catch (cause) {
+                throw createMeshLoDError("MLOD_DEVICE_RECOVERY", "failed to re-decode a pinned coarse page during device recovery", {
+                    pageId: id,
+                    actual: (cause as MeshLoDError)?.message,
+                });
+            }
+            const offset = allocateArenaRun(arena, record.decodedBytes, true);
+            if (offset === null) {
+                throw createMeshLoDError("MLOD_DEVICE_RECOVERY", "recovered geometry arena cannot hold the pinned coarse pages", { pageId: id });
+            }
+            try {
+                commitPage(engine, arena, pages[id]!, record, offset, decoded);
+            } catch (cause) {
+                throw createMeshLoDError("MLOD_DEVICE_RECOVERY", "failed to upload a pinned coarse page during device recovery", { pageId: id, cause });
+            }
             residentPageCount++;
         }
     } catch (cause) {

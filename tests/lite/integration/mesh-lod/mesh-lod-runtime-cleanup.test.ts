@@ -21,26 +21,6 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-function twoPinnedPages(): { bytes: ArrayBuffer; parsed: format.ParsedMeshLoDContainer } {
-    const base = buildMinimalContainer().bytes;
-    const parsed = format.parseMeshLoDContainer(base);
-    const p0 = parsed.pageRecords[0]!;
-    const p1Bytes = base.subarray(p0.offset, p0.offset + p0.storedBytes).slice();
-    new DataView(p1Bytes.buffer).setUint32(format.SP.pageId, 1, true);
-    const combined = new Uint8Array(base.length + p1Bytes.length);
-    combined.set(base, 0);
-    combined.set(p1Bytes, base.length);
-    const p1 = { ...p0, offset: base.length, crc: format.crc32c(p1Bytes) };
-    return {
-        bytes: combined.buffer,
-        parsed: {
-            ...parsed,
-            header: { ...parsed.header, totalFileBytes: combined.length, bootstrapBytes: combined.length, pageCount: 2, pinnedPageCount: 2 },
-            pageRecords: [p0, p1],
-        },
-    };
-}
-
 describe("MeshLoD arena cleanup", () => {
     it("yields before a pinned upload only when a requested time slice expires", async () => {
         const { engine, device } = createMockEngine();
@@ -76,8 +56,10 @@ describe("MeshLoD arena cleanup", () => {
 
     it("breaks a chain of continuations without changing the pinned uploads", async () => {
         const { engine, device } = createMockEngine();
-        const { bytes, parsed } = twoPinnedPages();
-        vi.spyOn(format, "parseMeshLoDContainer").mockReturnValueOnce(parsed);
+        const bytes = source();
+        const parsed = format.parseMeshLoDContainer(new Uint8Array(bytes));
+        // Feed the validated page twice to exercise a second slice in this load.
+        vi.spyOn(format, "parseMeshLoDContainer").mockReturnValueOnce({ ...parsed, pageRecords: [...parsed.pageRecords, ...parsed.pageRecords] });
         const pause = vi.fn(() => Promise.resolve());
         const postTask = vi.fn(() => Promise.resolve());
         vi.stubGlobal("scheduler", { yield: pause, postTask });
@@ -91,8 +73,9 @@ describe("MeshLoD arena cleanup", () => {
 
     it("checks each pinned page once, in the slice that decodes it", async () => {
         const { engine, device } = createMockEngine();
-        const { bytes, parsed } = twoPinnedPages();
-        const parse = vi.spyOn(format, "parseMeshLoDContainer").mockReturnValueOnce(parsed);
+        const bytes = source();
+        const parsed = format.parseMeshLoDContainer(new Uint8Array(bytes));
+        const parse = vi.spyOn(format, "parseMeshLoDContainer").mockReturnValueOnce({ ...parsed, pageRecords: [...parsed.pageRecords, ...parsed.pageRecords] });
         const steps: string[] = [];
         const crc32c = format.crc32c;
         vi.spyOn(format, "crc32c").mockImplementation((...args) => {
