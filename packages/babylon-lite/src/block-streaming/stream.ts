@@ -325,8 +325,12 @@ function reconcile<T, S, P>(s: BlockStream<T, S, P>): void {
             void stage(s, p);
         }
         if (p.state === "staged") {
-            s._options.show(p.value!);
-            p.state = "provisional";
+            try {
+                s._options.show(p.value!);
+                p.state = "provisional";
+            } catch (error) {
+                fatal(s, error);
+            }
         }
     }
     s._pacing.remaining = drain(uploads, s._pacing.limited);

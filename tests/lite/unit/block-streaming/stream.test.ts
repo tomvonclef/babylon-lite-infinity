@@ -96,3 +96,26 @@ it("suppresses failed preparation until explicit retry, keeping healthy copies",
     await load(list);
     expect(stream.stats).toMatchObject({ failed: 0, resident: 3 });
 });
+it("reports an error thrown by show() on every later update and on disposal", async () => {
+    const boom = new Error("show boom");
+    const { tick, stream, calls } = fixture({
+        show: (p) => {
+            if (p === "a") {
+                throw boom;
+            }
+            calls.push("show " + p);
+        },
+    });
+    const list = [tile("a"), tile("b")];
+    tick(list);
+    await Promise.resolve();
+    tick(list);
+    await Promise.resolve();
+    expect(() => updateBlockStream(stream, [view()], { nowMs: 48, intervalMs: 16, renderMs: 4 })).toThrow(boom);
+    // Admission stopped on first fatal error: "b" was not shown.
+    expect(calls).toEqual([]);
+    // Subsequent updates immediately rethrow the fatal error.
+    expect(() => updateBlockStream(stream, [view()], { nowMs: 64, intervalMs: 16, renderMs: 4 })).toThrow(boom);
+    await expect(disposeBlockStream(stream)).rejects.toBe(boom);
+    expect(calls).toEqual(["remove a", "release a", "remove b", "release b"]);
+});
