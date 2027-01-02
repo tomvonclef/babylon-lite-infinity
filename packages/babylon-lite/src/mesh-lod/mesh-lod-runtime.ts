@@ -822,7 +822,8 @@ export function holdMeshLoDPages(runtime: MeshLoDAssetRuntime, ids: readonly num
     const held: MeshLoDPageRuntime[] = [];
     const generation = runtime.generation;
     const coordinator = _meshLoDFrameCoordinators?.get(runtime.engine);
-    for (const id of new Set(ids)) {
+    // The advertised pages come from the page list, so each id is there once.
+    for (const id of selected ? new Set(ids) : ids) {
         const page = runtime.gpu.pages[id];
         if (page?.state !== "gpu-resident") {
             continue;
