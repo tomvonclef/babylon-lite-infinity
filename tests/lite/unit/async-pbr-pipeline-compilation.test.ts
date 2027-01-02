@@ -15,7 +15,7 @@ import { createShaderMaterial } from "../../../packages/babylon-lite/src/materia
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh.js";
 import { setAlphaToCoverage } from "../../../packages/babylon-lite/src/render/alpha-to-coverage.js";
 import { clearSceneBGLCache } from "../../../packages/babylon-lite/src/render/scene-helpers.js";
-import { registerScene } from "../../../packages/babylon-lite/src/scene/scene-core.js";
+import { disposeScene, registerScene } from "../../../packages/babylon-lite/src/scene/scene-core.js";
 import { addToScene, createSceneContext, type SceneContext } from "../../../packages/babylon-lite/src/scene/scene.js";
 import { wgsl } from "../../../packages/babylon-lite/src/shader/wgsl.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
@@ -55,7 +55,16 @@ function makeEngine(compile: Compile = async (descriptor) => ({ ...descriptor })
 function makeMesh(material: Mesh["material"]): Mesh {
     const worldMatrix = new Float32Array(16);
     worldMatrix[0] = worldMatrix[5] = worldMatrix[10] = worldMatrix[15] = 1;
-    return { material, children: [], receiveShadows: false, morphTargets: null, worldMatrix, worldMatrixVersion: 1, _gpu: { indexCount: 3 } } as unknown as Mesh;
+    const buffer = () => ({ destroy: vi.fn() });
+    return {
+        material,
+        children: [],
+        receiveShadows: false,
+        morphTargets: null,
+        worldMatrix,
+        worldMatrixVersion: 1,
+        _gpu: { indexCount: 3, positionBuffer: buffer(), normalBuffer: buffer(), uvBuffer: buffer(), indexBuffer: buffer() },
+    } as unknown as Mesh;
 }
 
 function makeScene(engine: EngineContext): { scene: SceneContext; task: (name: string, autoMirror?: boolean) => RenderTask } {
@@ -286,5 +295,53 @@ describe("async PBR pipeline compilation", () => {
         const { engine } = makeEngine();
         const { task } = makeScene(engine);
         await expect(addPbrMeshToTaskWhenReady(task("paint", false), makeMesh(createPbrMaterial()))).rejects.toThrow("has not completed its initial build");
+    });
+
+    it("skips adding a mesh if the scene or mesh is disposed while awaiting compilation", async () => {
+        let finishScene = (): void => undefined;
+        const sceneGate = new Promise<void>((resolve) => (finishScene = resolve));
+        const { engine } = makeEngine(async (descriptor) => {
+            await sceneGate;
+            return { ...descriptor } as unknown as GPURenderPipeline;
+        });
+        const { scene, task } = makeScene(engine);
+        task("city");
+        const paint = task("paint", false);
+        addToScene(scene, makeMesh(createPbrMaterial()));
+        await registerScene(scene);
+
+        const texture = makeTexture();
+        const mesh = makeMesh(createPbrMaterial());
+        const pending = addPbrMeshToTaskWhenReady(paint, mesh, { material: textured(texture) });
+        await Promise.resolve();
+        disposeScene(scene);
+        finishScene();
+        await pending;
+        disposeGpuResourceRetirements(engine);
+
+        expect(drawn(paint)).toEqual([]);
+
+        // Also test mesh disposal while awaiting compilation on a live scene.
+        let finishMesh = (): void => undefined;
+        const meshGate = new Promise<void>((resolve) => (finishMesh = resolve));
+        const second = makeEngine(async (descriptor) => {
+            await meshGate;
+            return { ...descriptor } as unknown as GPURenderPipeline;
+        });
+        const secondScene = makeScene(second.engine);
+        secondScene.task("city");
+        const secondPaint = secondScene.task("paint", false);
+        addToScene(secondScene.scene, makeMesh(createPbrMaterial()));
+        await registerScene(secondScene.scene);
+
+        const disposedMesh = makeMesh(createPbrMaterial());
+        const pendingMesh = addPbrMeshToTaskWhenReady(secondPaint, disposedMesh, { material: textured() });
+        await Promise.resolve();
+        disposedMesh._disposed = true;
+        finishMesh();
+        await pendingMesh;
+        disposeGpuResourceRetirements(second.engine);
+
+        expect(drawn(secondPaint)).toEqual([]);
     });
 });
