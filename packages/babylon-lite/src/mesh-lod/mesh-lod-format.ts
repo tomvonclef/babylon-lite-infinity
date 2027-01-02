@@ -356,7 +356,7 @@ const SE = {
     reservedSize: 16,
 } as const;
 
-export function rangeWithin(offset: number, length: number, total: number): boolean {
+function rangeWithin(offset: number, length: number, total: number): boolean {
     return offset >= 0 && length >= 0 && offset <= total && length <= total - offset;
 }
 
@@ -536,23 +536,7 @@ const PT = {
     minDepth: 52,
     maxDepth: 54,
 } as const;
-export const SP = {
-    magic: 0,
-    major: 4,
-    headerBytes: 6,
-    pageId: 8,
-    flags: 12,
-    vertexCount: 16,
-    localIndexCount: 20,
-    encVertexOffset: 24,
-    encVertexBytes: 28,
-    decVertexBytes: 32,
-    encIndexOffset: 36,
-    encIndexBytes: 40,
-    decIndexBytes: 44,
-    vertexStride: 48,
-    indexStride: 52,
-} as const;
+const SP = { magic: 0, major: 4, headerBytes: 6, pageId: 8 } as const;
 
 function validateSpatialSphere(reader: Reader, offset: number, sectionType: number): void {
     for (let component = 0; component < 4; component++) {

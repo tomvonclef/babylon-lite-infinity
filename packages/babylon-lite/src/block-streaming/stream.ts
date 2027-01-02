@@ -215,26 +215,9 @@ async function stage<T, S, P>(s: BlockStream<T, S, P>, p: Placement<T, S, P>): P
     const a = p.source;
     p.state = "staging";
     p.controller = new AbortController();
-    let pending: Promise<P>;
-    try {
-        pending = s._options.stage(p.block, a.value!, p.controller.signal);
-    } catch (error) {
-        if (!p.controller.signal.aborted) {
-            s._failedKeys.add(p.block.key);
-            try {
-                s._options.onError?.(error, p.block);
-            } catch (e) {
-                fatal(s, e);
-            }
-        }
-        p.state = "waiting";
-        drop(s, p);
-        wake(s);
-        return;
-    }
     a.peak = Math.max(a.peak, ++a.attached);
     try {
-        p.value = await pending;
+        p.value = await s._options.stage(p.block, a.value!, p.controller.signal);
         p.state = "staged";
         if (p.controller.signal.aborted) {
             drop(s, p);
@@ -254,16 +237,6 @@ async function stage<T, S, P>(s: BlockStream<T, S, P>, p: Placement<T, S, P>): P
     }
     wake(s);
 }
-function startPrepare<T, S, P>(s: BlockStream<T, S, P>, block: BlockCandidate<T>, a: Source<S>): boolean {
-    void prepare(s, block, a);
-    return a.state === "preparing";
-}
-
-function startStage<T, S, P>(s: BlockStream<T, S, P>, p: Placement<T, S, P>): boolean {
-    void stage(s, p);
-    return p.state === "staging";
-}
-
 function reconcile<T, S, P>(s: BlockStream<T, S, P>): void {
     const o = s._options;
     const { target, first, retire } = plan(s._ranked, s._sources, o.budgetBytes, o.maxPlacements, o.maxPredictions, s._failedKeys, s._failedSources);
@@ -277,9 +250,6 @@ function reconcile<T, S, P>(s: BlockStream<T, S, P>): void {
         }
         const next = first.get(p.block.source)?.block;
         drop(s, p, next && p.source.users === 1 && !s._placements.has(next.key) ? next : undefined);
-    }
-    if (s._error) {
-        throw s._error;
     }
     let bytes = 0,
         preparing = 0,
@@ -339,44 +309,23 @@ function reconcile<T, S, P>(s: BlockStream<T, S, P>): void {
         }
         const mayStart = !tier || !visibleBlocked;
         if (mayStart && a.state === "reserved" && canStart(tier, score, preparing, o.maxSourcesLoading, backgroundSources, s._pacing.limited)) {
-            const before = charge(a, a.users);
-            if (startPrepare(s, block, a)) {
-                preparing++;
-                if (tier) {
-                    backgroundSources++;
-                }
-                // Keep a synchronous first upload cancellable until the next update.
-                deferUploads ||= !!a.upload;
-            } else {
-                bytes -= before - (s._sources.get(source) === a ? charge(a, a.users) : 0);
-                if (s._error) {
-                    throw s._error;
-                }
-                continue;
+            preparing++;
+            if (tier) {
+                backgroundSources++;
             }
+            void prepare(s, block, a);
+            // Keep a synchronous first upload cancellable until the next update.
+            deferUploads ||= !!a.upload;
         }
         if (mayStart && p.state === "waiting" && a.state === "ready" && canStart(tier, score, staging, o.maxPlacementsLoading, backgroundStages, s._pacing.limited)) {
-            const before = charge(a, a.users);
-            if (startStage(s, p)) {
-                staging++;
-                if (tier) {
-                    backgroundStages++;
-                }
-            } else {
-                bytes -= before - (s._sources.get(source) === a ? charge(a, a.users) : 0);
-                if (s._error) {
-                    throw s._error;
-                }
-                continue;
+            staging++;
+            if (tier) {
+                backgroundStages++;
             }
+            void stage(s, p);
         }
         if (p.state === "staged") {
-            try {
-                s._options.show(p.value!);
-            } catch (error) {
-                fatal(s, error);
-                throw s._error;
-            }
+            s._options.show(p.value!);
             p.state = "provisional";
         }
     }
@@ -416,11 +365,11 @@ export function updateBlockStream<T, S, P>(s: BlockStream<T, S, P>, views: reado
         }
         s._pacing.spareWrites = 0;
         sample(s._pacing, frame);
+        s._pending = true;
         reconcile(s);
         if (s._error) {
             throw s._error;
         }
-        s._pending = true;
         report(s);
     } finally {
         s._updating = false;

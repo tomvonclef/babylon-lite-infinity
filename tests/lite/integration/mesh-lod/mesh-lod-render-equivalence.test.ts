@@ -1349,8 +1349,6 @@ describe("MeshLoD render equivalence — one indirect draw per batch key", () =>
         });
         expect(draws[0]).not.toBe(draws[1]);
         scene._disposables.forEach((dispose) => dispose());
-        expect(params.every((buffer) => !buffer.destroyed)).toBe(true);
-        await waitForGpuResourceRetirements(engine);
         expect(params.every((buffer) => buffer.destroyed)).toBe(true);
     });
 

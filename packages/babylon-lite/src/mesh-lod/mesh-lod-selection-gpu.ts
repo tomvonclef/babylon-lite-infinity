@@ -48,7 +48,7 @@ import type {
     MeshLoDPageRuntime,
     MeshLoDStreamSelectionStats,
 } from "./mesh-lod-runtime.js";
-import { holdResidentMeshLoDPages, publishMeshLoDGpuReadback, queueMeshLoDFrame } from "./mesh-lod-runtime.js";
+import { holdMeshLoDPages, publishMeshLoDGpuReadback, queueMeshLoDFrame } from "./mesh-lod-runtime.js";
 import type { MeshLoDPageDemand } from "./mesh-lod-scheduler.js";
 import selectionWgsl from "./mesh-lod-selection.wgsl?raw";
 import { meshLoDClusterDebugAttr, meshLoDConeDebugAttr, meshLoDDrawWords, meshLoDPageRequestCode, meshLoDPageResidencyCode } from "../material/pbr/pbr-mesh-lod-debug.js";
@@ -73,6 +73,7 @@ export const VERTEX_WORDS = 6;
 export const PAGE_FLAG_RESIDENT = 0x1;
 export const PAGE_FLAG_PINNED = 0x2;
 export const PAGE_FLAG_FAILED = 0x4;
+export const PAGE_FLAG_UPLOADING = 0x8;
 
 const F32_SCRATCH = /* @__PURE__ */ new Float32Array(1);
 const U32_SCRATCH = /* @__PURE__ */ new Uint32Array(F32_SCRATCH.buffer);
@@ -227,13 +228,8 @@ export function packInstanceRecord(
     instanceId: number,
     screenSpaceError?: number
 ): void {
-    let allFinite = true;
     for (let i = 0; i < 16; i++) {
-        const value = world[i]!;
-        if (!Number.isFinite(value)) {
-            allFinite = false;
-        }
-        f32[wordBase + i] = value;
+        f32[wordBase + i] = world[i]!;
     }
     const c0x = world[0]!,
         c0y = world[1]!,
@@ -245,7 +241,7 @@ export function packInstanceRecord(
         c2y = world[9]!,
         c2z = world[10]!;
     const determinant = c0x * (c1y * c2z - c1z * c2y) + c0y * (c1z * c2x - c1x * c2z) + c0z * (c1x * c2y - c1y * c2x);
-    if (!allFinite || !Number.isFinite(determinant) || determinant === 0) {
+    if (!Number.isFinite(determinant) || determinant === 0 || Array.from(world).some((value) => !Number.isFinite(value))) {
         throw createMeshLoDError("MLOD_INVALID_OPTION", "MeshLoD world matrix must be finite and nonsingular", { actual: determinant });
     }
     const sign = determinant < 0 ? -1 : 1;
@@ -1073,6 +1069,7 @@ const SELECTION_WORKGROUP = 64;
 
 /** Diagnostics word indices within the control buffer (relative to its base). */
 export const CONTROL_COUNT_WORD = 0;
+export const CONTROL_DRAW_VERTEX_WORD = 3;
 export const CONTROL_VISIBLE_GROUP_WORD = CONTROL_DIAG_OFFSET;
 export const CONTROL_TRIANGLE_WORD = CONTROL_DIAG_OFFSET + 1;
 export const CONTROL_OVERFLOW_WORD = CONTROL_DIAG_OFFSET + 2;
@@ -1869,7 +1866,8 @@ export function queueMeshLoDGpuSelection(
     const pipelines = getMeshLoDSelectionPipelines(engine);
     const assetBuffers = getMeshLoDGpuAssetBuffers(engine, runtime);
     const sourceFrame = queueMeshLoDFrame(runtime, batchState, "gpu", null);
-    holdResidentMeshLoDPages(runtime);
+    const advertised = runtime.gpu.pages.filter((page) => page.state === "gpu-resident").map((page) => page.id);
+    holdMeshLoDPages(runtime, advertised, sourceFrame, false);
     const instanceCount = uploadMeshLoDInstances(engine, instanceState, instances, frame.worldOrigin);
     syncMeshLoDPageState(engine, assetBuffers, runtime);
     // A newly uploaded fine page can change the cut on this frame. Every selected

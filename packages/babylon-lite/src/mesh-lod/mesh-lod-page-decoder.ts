@@ -14,18 +14,26 @@
 
 import type { MeshLoDPageRecord } from "./mesh-lod-runtime.js";
 import type { MeshoptDecoderModule } from "../loader-gltf/meshopt-decode.js";
-import {
-    crc32c,
-    DECODED_VERTEX_STRIDE,
-    LOCAL_INDEX_STRIDE,
-    PAGE_MAX_BYTES,
-    rangeWithin,
-    SP,
-    STORED_PAGE_HEADER_SIZE,
-    STORED_PAGE_MAGIC,
-    STORED_PAGE_MAJOR,
-} from "./mesh-lod-format.js";
+import { crc32c, DECODED_VERTEX_STRIDE, LOCAL_INDEX_STRIDE, PAGE_MAX_BYTES, STORED_PAGE_HEADER_SIZE, STORED_PAGE_MAGIC, STORED_PAGE_MAJOR } from "./mesh-lod-format.js";
 import { createMeshLoDError } from "./mesh-lod-errors.js";
+
+const SP = {
+    magic: 0,
+    major: 4,
+    headerBytes: 6,
+    pageId: 8,
+    flags: 12,
+    vertexCount: 16,
+    localIndexCount: 20,
+    encVertexOffset: 24,
+    encVertexBytes: 28,
+    decVertexBytes: 32,
+    encIndexOffset: 36,
+    encIndexBytes: 40,
+    decIndexBytes: 44,
+    vertexStride: 48,
+    indexStride: 52,
+} as const;
 
 const VERTEX_MODE = "ATTRIBUTES";
 const INDEX_MODE = "TRIANGLES";
@@ -70,10 +78,13 @@ export async function getMeshLoDPageDecoder(): Promise<MeshoptDecoderModule> {
     return _decoder;
 }
 
+function rangeWithin(offset: number, length: number, total: number): boolean {
+    return offset >= 0 && length >= 0 && offset + length <= total;
+}
+
 /** Validate and decode one stored page's streams into its decoded allocation.
- *  `storedPage` is the page's bytes `[offset, offset+storedBytes)`. When
- *  `expectedPageId` is provided, rejects stored headers whose page id disagrees. */
-export function decodeMeshLoDPage(storedPage: Uint8Array, page: MeshLoDPageRecord, decoder: MeshoptDecoderModule, expectedPageId?: number): DecodedMeshLoDPage {
+ *  `storedPage` is the page's bytes `[offset, offset+storedBytes)`. */
+export function decodeMeshLoDPage(storedPage: Uint8Array, page: MeshLoDPageRecord, decoder: MeshoptDecoderModule): DecodedMeshLoDPage {
     // Integrity before anything else — never interpret a corrupt page.
     if (storedPage.length !== page.storedBytes || crc32c(storedPage) !== page.crc) {
         throw createMeshLoDError("MLOD_PAGE_INTEGRITY", "page CRC mismatch");
@@ -100,13 +111,6 @@ export function decodeMeshLoDPage(storedPage: Uint8Array, page: MeshLoDPageRecor
     }
     if (u16(SP.major) !== STORED_PAGE_MAJOR || u16(SP.headerBytes) !== STORED_PAGE_HEADER_SIZE) {
         throw createMeshLoDError("MLOD_PAGE_INTEGRITY", "unsupported stored page header");
-    }
-    if (expectedPageId !== undefined && u32(SP.pageId) !== expectedPageId) {
-        throw createMeshLoDError("MLOD_PAGE_INTEGRITY", "stored page id mismatch", {
-            pageId: expectedPageId,
-            expected: expectedPageId,
-            actual: u32(SP.pageId),
-        });
     }
 
     const vertexCount = u32(SP.vertexCount);
